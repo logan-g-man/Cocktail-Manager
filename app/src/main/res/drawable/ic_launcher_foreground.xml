@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Warm amber-copper liquid inside the martini glass -->
+    <path android:pathData="M38.5,42.5 L69.5,42.5 L54,57.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="57.8"
+                android:startX="54"
+                android:startY="42.5"
+                android:type="linear">
+                <item
+                    android:color="#FFB85C"
+                    android:offset="0.0" />
+                <item
+                    android:color="#E26A38"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Martini glass bowl -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,35 L77,35 L54,58 Z"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFF5EE"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Stem -->
+    <path
+        android:pathData="M54,58 L54,77"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFF5EE"
+        android:strokeLineCap="round" />
+
+    <!-- Base -->
+    <path
+        android:pathData="M41,77 L67,77"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFF5EE"
+        android:strokeLineCap="round" />
+</vector>

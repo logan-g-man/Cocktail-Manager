@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as CocktailManagerApplication).container
         val repository = container.repository
         val themePreferences = container.themePreferences
+        val shoppingPreferences = container.shoppingPreferences
 
         applySystemBarStyle(themePreferences.isDarkMode.value)
 
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
             CocktailManagerTheme(darkTheme = isDarkMode) {
                 CocktailApp(
                     repository = repository,
+                    shoppingPreferences = shoppingPreferences,
                     isDarkMode = isDarkMode,
                     onToggleDarkMode = themePreferences::toggleDarkMode
                 )

@@ -19,6 +19,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+sealed interface IngredientOperationResult {
+    data object Success : IngredientOperationResult
+    data class DuplicateName(val existing: Ingredient) : IngredientOperationResult
+    data class Invalid(val message: String) : IngredientOperationResult
+}
+
 interface CocktailRepository {
     fun observeAllCocktails(): Flow<List<Cocktail>>
     fun observeCocktail(cocktailId: Long): Flow<Cocktail?>
@@ -32,6 +38,16 @@ interface CocktailRepository {
         category: IngredientCategory,
         isOnHand: Boolean = true
     ): Long
+    suspend fun renameIngredient(
+        ingredientId: Long,
+        newName: String,
+        newCategory: IngredientCategory? = null
+    ): IngredientOperationResult
+    suspend fun deleteIngredient(ingredientId: Long)
+    suspend fun mergeIngredients(
+        sourceIngredientId: Long,
+        targetIngredientId: Long
+    ): IngredientOperationResult
     suspend fun saveCocktail(draft: CocktailDraft): Long
     suspend fun deleteCocktail(cocktailId: Long)
     suspend fun seedIfEmpty()
@@ -98,6 +114,139 @@ class RoomCocktailRepository(
         } else {
             ingredientDao.findByNormalizedName(normalized)?.id
                 ?: error("Failed to resolve ingredient $cleaned")
+        }
+    }
+
+    override suspend fun renameIngredient(
+        ingredientId: Long,
+        newName: String,
+        newCategory: IngredientCategory?
+    ): IngredientOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) {
+            return IngredientOperationResult.Invalid("Ingredient name cannot be blank")
+        }
+        val newNormalized = normalizeIngredientName(cleaned)
+        return database.withTransaction {
+            val current = ingredientDao.findById(ingredientId)
+                ?: return@withTransaction IngredientOperationResult.Invalid("Ingredient not found")
+            val targetCategory = newCategory ?: current.category
+            val collision = ingredientDao.findByNormalizedName(newNormalized)
+            if (collision != null && collision.id != ingredientId) {
+                return@withTransaction IngredientOperationResult.DuplicateName(collision.toDomain())
+            }
+
+            val oldNormalized = current.normalizedName
+            ingredientDao.updateIngredient(
+                ingredientId = ingredientId,
+                name = cleaned,
+                normalizedName = newNormalized,
+                category = targetCategory
+            )
+
+            val allCocktails = cocktailDao.getAllCocktailsWithIngredients()
+            allCocktails.forEach { details ->
+                if (normalizeIngredientName(details.cocktail.baseSpirit) == oldNormalized) {
+                    val updatedBaseSpirit = if (targetCategory == IngredientCategory.SPIRITS) {
+                        cleaned
+                    } else {
+                        details.ingredientRefs
+                            .sortedBy { it.crossRef.sortOrder }
+                            .firstOrNull {
+                                it.ingredient.id != ingredientId &&
+                                    it.ingredient.category == IngredientCategory.SPIRITS
+                            }?.ingredient?.name ?: "Mixed"
+                    }
+                    cocktailDao.updateBaseSpirit(details.cocktail.id, updatedBaseSpirit)
+                }
+            }
+            IngredientOperationResult.Success
+        }
+    }
+
+    override suspend fun deleteIngredient(ingredientId: Long) {
+        database.withTransaction {
+            val current = ingredientDao.findById(ingredientId) ?: return@withTransaction
+            val oldNormalized = current.normalizedName
+
+            val allCocktails = cocktailDao.getAllCocktailsWithIngredients()
+            allCocktails.forEach { details ->
+                if (normalizeIngredientName(details.cocktail.baseSpirit) == oldNormalized) {
+                    val fallbackSpirit = details.ingredientRefs
+                        .sortedBy { it.crossRef.sortOrder }
+                        .firstOrNull {
+                            it.ingredient.id != ingredientId &&
+                                it.ingredient.category == IngredientCategory.SPIRITS
+                        }?.ingredient?.name ?: "Mixed"
+                    cocktailDao.updateBaseSpirit(details.cocktail.id, fallbackSpirit)
+                }
+            }
+
+            ingredientDao.deleteIngredientById(ingredientId)
+        }
+    }
+
+    override suspend fun mergeIngredients(
+        sourceIngredientId: Long,
+        targetIngredientId: Long
+    ): IngredientOperationResult {
+        if (sourceIngredientId == targetIngredientId) {
+            return IngredientOperationResult.Invalid("Select two different ingredients to merge")
+        }
+        return database.withTransaction {
+            val source = ingredientDao.findById(sourceIngredientId)
+                ?: return@withTransaction IngredientOperationResult.Invalid("Source ingredient not found")
+            val target = ingredientDao.findById(targetIngredientId)
+                ?: return@withTransaction IngredientOperationResult.Invalid("Target ingredient not found")
+
+            if (source.isOnHand && !target.isOnHand) {
+                ingredientDao.setOnHand(target.id, true)
+            }
+
+            val sourceRefs = cocktailDao.getCrossRefsForIngredient(source.id)
+            sourceRefs.forEach { sourceRef ->
+                val existingTargetRef = cocktailDao.findCrossRef(sourceRef.cocktailId, target.id)
+                if (existingTargetRef == null) {
+                    cocktailDao.insertCrossRef(
+                        sourceRef.copy(ingredientId = target.id)
+                    )
+                } else {
+                    val mergedAmount = existingTargetRef.amount.ifBlank { sourceRef.amount }
+                    val mergedOptional = existingTargetRef.isOptional && sourceRef.isOptional
+                    if (mergedAmount != existingTargetRef.amount ||
+                        mergedOptional != existingTargetRef.isOptional
+                    ) {
+                        cocktailDao.insertCrossRef(
+                            existingTargetRef.copy(
+                                amount = mergedAmount,
+                                isOptional = mergedOptional
+                            )
+                        )
+                    }
+                }
+                cocktailDao.deleteCrossRef(sourceRef.cocktailId, source.id)
+            }
+
+            val sourceNormalized = source.normalizedName
+            val allCocktails = cocktailDao.getAllCocktailsWithIngredients()
+            allCocktails.forEach { details ->
+                if (normalizeIngredientName(details.cocktail.baseSpirit) == sourceNormalized) {
+                    val updatedBaseSpirit = if (target.category == IngredientCategory.SPIRITS) {
+                        target.name
+                    } else {
+                        details.ingredientRefs
+                            .sortedBy { it.crossRef.sortOrder }
+                            .firstOrNull {
+                                it.ingredient.id != source.id &&
+                                    it.ingredient.category == IngredientCategory.SPIRITS
+                            }?.ingredient?.name ?: "Mixed"
+                    }
+                    cocktailDao.updateBaseSpirit(details.cocktail.id, updatedBaseSpirit)
+                }
+            }
+
+            ingredientDao.deleteIngredientById(source.id)
+            IngredientOperationResult.Success
         }
     }
 

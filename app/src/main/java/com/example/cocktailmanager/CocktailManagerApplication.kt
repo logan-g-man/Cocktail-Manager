@@ -5,6 +5,7 @@ import android.content.Context
 import com.example.cocktailmanager.data.local.CocktailDatabase
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.RoomCocktailRepository
+import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import com.example.cocktailmanager.ui.theme.ThemePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,10 @@ class AppContainer(application: Application) {
 
     val themePreferences: ThemePreferences by lazy {
         ThemePreferences(preferences)
+    }
+
+    val shoppingPreferences: ShoppingPreferences by lazy {
+        ShoppingPreferences(preferences)
     }
 }
 

@@ -5,14 +5,18 @@ import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.domain.model.CocktailMatch
 import com.example.cocktailmanager.domain.model.CocktailMatcher
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class CocktailDetailUiState(
     val match: CocktailMatch? = null,
+    val usedIngredientIds: Set<Long> = emptySet(),
+    val highlightMissingIngredients: Boolean = false,
     val isLoading: Boolean = true
 )
 
@@ -21,19 +25,28 @@ class CocktailDetailViewModel(
     private val repository: CocktailRepository
 ) : ViewModel() {
 
-    val uiState: StateFlow<CocktailDetailUiState> = repository
-        .observeCocktail(cocktailId)
-        .map { cocktail ->
-            CocktailDetailUiState(
-                match = cocktail?.let { CocktailMatcher.evaluate(it) },
-                isLoading = false
-            )
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = CocktailDetailUiState()
+    private val usedIngredientIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val highlightMissingIngredients = MutableStateFlow(false)
+
+    val uiState: StateFlow<CocktailDetailUiState> = combine(
+        repository.observeCocktail(cocktailId),
+        usedIngredientIds,
+        highlightMissingIngredients
+    ) { cocktail, usedIds, highlightMissing ->
+        val match = cocktail?.let { CocktailMatcher.evaluate(it) }
+        val validIds = cocktail?.ingredients?.map { it.ingredient.id }?.toSet().orEmpty()
+        val hasMissing = (match?.missingCount ?: 0) > 0
+        CocktailDetailUiState(
+            match = match,
+            usedIngredientIds = usedIds.intersect(validIds),
+            highlightMissingIngredients = highlightMissing && hasMissing,
+            isLoading = false
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = CocktailDetailUiState()
+    )
 
     fun toggleFavorite() {
         val current = uiState.value.match?.cocktail ?: return
@@ -42,10 +55,19 @@ class CocktailDetailViewModel(
         }
     }
 
-    fun toggleIngredientOnHand(ingredientId: Long, currentlyOnHand: Boolean) {
-        viewModelScope.launch {
-            repository.setIngredientOnHand(ingredientId, !currentlyOnHand)
+    fun toggleIngredientUsed(ingredientId: Long) {
+        usedIngredientIds.update { current ->
+            if (ingredientId in current) current - ingredientId else current + ingredientId
         }
+    }
+
+    fun toggleHighlightMissingIngredients() {
+        val hasMissing = (uiState.value.match?.missingCount ?: 0) > 0
+        if (!hasMissing) {
+            highlightMissingIngredients.value = false
+            return
+        }
+        highlightMissingIngredients.update { !it }
     }
 
     fun deleteCocktail(onDeleted: () -> Unit) {

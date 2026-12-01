@@ -20,7 +20,7 @@ import com.example.cocktailmanager.data.local.entity.IngredientEntity
         CocktailIngredientCrossRef::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class CocktailDatabase : RoomDatabase() {

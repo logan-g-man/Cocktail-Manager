@@ -5,10 +5,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalBar
+import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalBar
+import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -41,6 +43,9 @@ import com.example.cocktailmanager.ui.explore.ExploreScreen
 import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarScreen
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
+import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
+import com.example.cocktailmanager.ui.shopping.ShoppingScreen
+import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
 
 private enum class TopLevelTab(
     val route: String,
@@ -59,6 +64,12 @@ private enum class TopLevelTab(
         label = "Can Make",
         selectedIcon = Icons.Rounded.AutoAwesome,
         unselectedIcon = Icons.Outlined.AutoAwesome
+    ),
+    SHOP(
+        route = "shopping",
+        label = "Shop",
+        selectedIcon = Icons.Rounded.ShoppingCart,
+        unselectedIcon = Icons.Outlined.ShoppingCart
     ),
     MY_BAR(
         route = "my_bar",
@@ -80,6 +91,7 @@ private object Routes {
 @Composable
 fun CocktailApp(
     repository: CocktailRepository,
+    shoppingPreferences: ShoppingPreferences? = null,
     isDarkMode: Boolean,
     onToggleDarkMode: () -> Unit,
     modifier: Modifier = Modifier
@@ -174,6 +186,21 @@ fun CocktailApp(
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) }
+                )
+            }
+
+            composable(TopLevelTab.SHOP.route) {
+                val vm: ShoppingViewModel = viewModel(
+                    factory = viewModelFactory {
+                        initializer { ShoppingViewModel(repository, shoppingPreferences) }
+                    }
+                )
+                ShoppingScreen(
+                    viewModel = vm,
+                    bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
+                    onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
+                    onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) },
+                    onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) }
                 )
             }
 

@@ -1,5 +1,6 @@
 package com.example.cocktailmanager.ui.mybar
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,47 +13,62 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalBar
+import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,8 +76,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
+import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
@@ -80,9 +100,30 @@ fun MyBarScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val focusManager = LocalFocusManager.current
     val searchFocusController = rememberOutsideTapFocusController()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var showAddIngredientSheet by rememberSaveable { mutableStateOf(false) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var isManageMode by rememberSaveable { mutableStateOf(false) }
+    var managingIngredientId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingIngredientId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showMergeSheet by rememberSaveable { mutableStateOf(false) }
+    var mergeSourceId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val ingredientsById = remember(uiState.allIngredients) {
+        uiState.allIngredients.associateBy { it.id }
+    }
+    val managingIngredient = managingIngredientId?.let { ingredientsById[it] }
+    val deletingIngredient = deletingIngredientId?.let { ingredientsById[it] }
+    val mergeSource = mergeSourceId?.let { ingredientsById[it] }
+
+    LaunchedEffect(uiState.statusMessage) {
+        val message = uiState.statusMessage
+        if (message != null) {
+            snackbarHostState.showSnackbar(message)
+            viewModel.dismissStatusMessage()
+        }
+    }
 
     Scaffold(
         modifier = modifier
@@ -90,23 +131,56 @@ fun MyBarScreen(
             .clearFocusOnOutsideTap(searchFocusController, focusManager)
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = bottomBarPadding.calculateBottomPadding())
+            )
+        },
         topBar = {
             LargeTopAppBar(
-                title = { Text("My Bar") },
+                title = { Text(if (isManageMode) "Manage Ingredients" else "My Bar") },
                 actions = {
-                    if (uiState.onHandCount > 0) {
-                        IconButton(onClick = { showClearDialog = true }) {
+                    if (isManageMode) {
+                        if (uiState.totalCount >= 2) {
+                            IconButton(
+                                onClick = {
+                                    mergeSourceId = null
+                                    showMergeSheet = true
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Merge,
+                                    contentDescription = "Merge duplicate ingredients"
+                                )
+                            }
+                        }
+                        TextButton(onClick = { isManageMode = false }) {
+                            Text("Done")
+                        }
+                    } else {
+                        if (uiState.onHandCount > 0) {
+                            IconButton(onClick = { showClearDialog = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = "Clear selected ingredients"
+                                )
+                            }
+                        }
+                        if (uiState.totalCount > 0) {
+                            IconButton(onClick = { isManageMode = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Manage ingredients"
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showAddIngredientSheet = true }) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = "Clear selected ingredients"
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add custom ingredient"
                             )
                         }
-                    }
-                    IconButton(onClick = { showAddIngredientSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add custom ingredient"
-                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -141,43 +215,45 @@ fun MyBarScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item(key = "bar_status") {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            if (!isManageMode) {
+                item(key = "bar_status") {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${uiState.onHandCount} ingredients on hand",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = if (uiState.makeableCocktailsCount > 0) {
-                                    "${uiState.makeableCocktailsCount} cocktails ready to make"
-                                } else {
-                                    "Tap items below to stock your bar"
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                        if (uiState.makeableCocktailsCount > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            FilledTonalButton(onClick = onGoToCanMake) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocalBar,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${uiState.onHandCount} ingredients on hand",
+                                    style = MaterialTheme.typography.titleMedium
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Drinks")
+                                Text(
+                                    text = if (uiState.makeableCocktailsCount > 0) {
+                                        "${uiState.makeableCocktailsCount} cocktails ready to make"
+                                    } else {
+                                        "Tap items below to stock your bar"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            if (uiState.makeableCocktailsCount > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                FilledTonalButton(onClick = onGoToCanMake) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalBar,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Drinks")
+                                }
                             }
                         }
                     }
@@ -185,9 +261,6 @@ fun MyBarScreen(
             }
 
             item(key = "ingredient_search") {
-                DisposableEffect(Unit) {
-                    onDispose { searchFocusController.targetBoundsInRoot = null }
-                }
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = viewModel::onSearchQueryChange,
@@ -256,9 +329,13 @@ fun MyBarScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${group.onHandCount}/${group.ingredients.size}",
+                                    text = if (isManageMode) {
+                                        "${group.ingredients.size} items"
+                                    } else {
+                                        "${group.onHandCount}/${group.ingredients.size}"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (group.onHandCount > 0) {
+                                    color = if (!isManageMode && group.onHandCount > 0) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -271,32 +348,47 @@ fun MyBarScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 group.ingredients.forEach { ingredient ->
-                                    FilterChip(
-                                        selected = ingredient.isOnHand,
-                                        onClick = {
-                                            viewModel.toggleIngredient(
-                                                ingredientId = ingredient.id,
-                                                currentlyOnHand = ingredient.isOnHand
-                                            )
-                                        },
-                                        label = { Text(ingredient.name) },
-                                        leadingIcon = if (ingredient.isOnHand) {
-                                            {
+                                    if (isManageMode) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { managingIngredientId = ingredient.id },
+                                            label = { Text(ingredient.name) },
+                                            trailingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                                    imageVector = Icons.Rounded.Edit,
+                                                    contentDescription = "Manage ${ingredient.name}",
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                             }
-                                        } else {
-                                            null
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
                                         )
-                                    )
+                                    } else {
+                                        FilterChip(
+                                            selected = ingredient.isOnHand,
+                                            onClick = {
+                                                viewModel.toggleIngredient(
+                                                    ingredientId = ingredient.id,
+                                                    currentlyOnHand = ingredient.isOnHand
+                                                )
+                                            },
+                                            label = { Text(ingredient.name) },
+                                            leadingIcon = if (ingredient.isOnHand) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -338,6 +430,662 @@ fun MyBarScreen(
                 showAddIngredientSheet = false
             }
         )
+    }
+
+    if (managingIngredient != null) {
+        val usageCount = uiState.recipeCountByIngredientId[managingIngredient.id] ?: 0
+        ManageIngredientBottomSheet(
+            ingredient = managingIngredient,
+            allIngredients = uiState.allIngredients,
+            usageCount = usageCount,
+            canMerge = uiState.totalCount >= 2,
+            onDismiss = { managingIngredientId = null },
+            onSave = { newName, newCategory, onError ->
+                viewModel.renameIngredient(
+                    ingredient = managingIngredient,
+                    newName = newName,
+                    newCategory = newCategory
+                ) { result ->
+                    when (result) {
+                        IngredientOperationResult.Success -> managingIngredientId = null
+                        is IngredientOperationResult.DuplicateName ->
+                            onError("\"${result.existing.name}\" already exists. Merge instead.")
+                        is IngredientOperationResult.Invalid -> onError(result.message)
+                    }
+                }
+            },
+            onMergeDirectlyInto = { target ->
+                viewModel.mergeIngredients(managingIngredient, target) { result ->
+                    if (result is IngredientOperationResult.Success) {
+                        managingIngredientId = null
+                    }
+                }
+            },
+            onOpenMergePicker = {
+                mergeSourceId = managingIngredient.id
+                managingIngredientId = null
+                showMergeSheet = true
+            },
+            onRequestDelete = {
+                deletingIngredientId = managingIngredient.id
+                managingIngredientId = null
+            }
+        )
+    }
+
+    if (deletingIngredient != null) {
+        val usageCount = uiState.recipeCountByIngredientId[deletingIngredient.id] ?: 0
+        AlertDialog(
+            onDismissRequest = { deletingIngredientId = null },
+            title = { Text("Delete \"${deletingIngredient.name}\"?") },
+            text = {
+                Text(
+                    if (usageCount > 0) {
+                        val recipeWord = if (usageCount == 1) "recipe" else "recipes"
+                        "\"${deletingIngredient.name}\" is used in $usageCount $recipeWord. Deleting it will remove it from those $recipeWord and from My Bar."
+                    } else {
+                        "This will permanently remove \"${deletingIngredient.name}\" from My Bar."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteIngredient(deletingIngredient)
+                        deletingIngredientId = null
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingIngredientId = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showMergeSheet) {
+        MergeIngredientBottomSheet(
+            initialSource = mergeSource,
+            allIngredients = uiState.allIngredients,
+            recipeCountByIngredientId = uiState.recipeCountByIngredientId,
+            onDismiss = {
+                showMergeSheet = false
+                mergeSourceId = null
+            },
+            onMerge = { source, target ->
+                viewModel.mergeIngredients(source, target) { result ->
+                    if (result is IngredientOperationResult.Success) {
+                        showMergeSheet = false
+                        mergeSourceId = null
+                    }
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ManageIngredientBottomSheet(
+    ingredient: Ingredient,
+    allIngredients: List<Ingredient>,
+    usageCount: Int,
+    canMerge: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, IngredientCategory, (String) -> Unit) -> Unit,
+    onMergeDirectlyInto: (Ingredient) -> Unit,
+    onOpenMergePicker: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var name by rememberSaveable(ingredient.id) { mutableStateOf(ingredient.name) }
+    var selectedCategory by rememberSaveable(ingredient.id) { mutableStateOf(ingredient.category) }
+    var errorMessage by rememberSaveable(ingredient.id) { mutableStateOf<String?>(null) }
+
+    val trimmedName = name.trim()
+    val normalizedName = normalizeIngredientName(name)
+    val duplicateMatch = remember(normalizedName, allIngredients, ingredient.id) {
+        if (normalizedName.isEmpty()) {
+            null
+        } else {
+            allIngredients.find {
+                it.id != ingredient.id && normalizeIngredientName(it.name) == normalizedName
+            }
+        }
+    }
+    val hasChanges = trimmedName != ingredient.name || selectedCategory != ingredient.category
+    val canSave = trimmedName.isNotEmpty() && duplicateMatch == null && hasChanges
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Manage Ingredient",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = if (usageCount > 0) {
+                        val recipeWord = if (usageCount == 1) "recipe" else "recipes"
+                        "${ingredient.category.displayName} • Used in $usageCount $recipeWord"
+                    } else {
+                        "${ingredient.category.displayName} • Not used in any recipes"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it
+                    errorMessage = null
+                },
+                label = { Text("Ingredient name") },
+                singleLine = true,
+                isError = errorMessage != null || duplicateMatch != null,
+                supportingText = when {
+                    errorMessage != null -> {
+                        { Text(errorMessage!!) }
+                    }
+                    duplicateMatch != null -> {
+                        { Text("\"${duplicateMatch.name}\" already exists.") }
+                    }
+                    else -> null
+                },
+                trailingIcon = if (name.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = {
+                                name = ""
+                                errorMessage = null
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Clear,
+                                contentDescription = "Clear name"
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            )
+
+            if (duplicateMatch != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Duplicate name found",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = "Merge \"${ingredient.name}\" into \"${duplicateMatch.name}\" instead?",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { onMergeDirectlyInto(duplicateMatch) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Merge,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Merge")
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IngredientCategory.entries.forEach { category ->
+                    FilterChip(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        label = { Text(category.displayName) }
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    onSave(trimmedName, selectedCategory) { err -> errorMessage = err }
+                },
+                enabled = canSave,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save Changes")
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            )
+
+            if (canMerge) {
+                FilledTonalButton(
+                    onClick = onOpenMergePicker,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Merge,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Merge into another ingredient...")
+                }
+            }
+
+            OutlinedButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Delete \"${ingredient.name}\"")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MergeIngredientBottomSheet(
+    initialSource: Ingredient?,
+    allIngredients: List<Ingredient>,
+    recipeCountByIngredientId: Map<Long, Int>,
+    onDismiss: () -> Unit,
+    onMerge: (source: Ingredient, target: Ingredient) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sourceId by rememberSaveable(initialSource?.id) { mutableStateOf(initialSource?.id) }
+    var targetId by rememberSaveable(initialSource?.id) { mutableStateOf<Long?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    val ingredientsById = remember(allIngredients) { allIngredients.associateBy { it.id } }
+    val source = sourceId?.let { ingredientsById[it] }
+    val target = targetId?.let { ingredientsById[it] }
+
+    val isPickingSource = source == null
+    val trimmedQuery = searchQuery.trim().lowercase()
+
+    val suggestedTargets = remember(source, allIngredients, trimmedQuery) {
+        if (source == null || trimmedQuery.isNotEmpty()) {
+            emptyList()
+        } else {
+            findSimilarIngredients(source, allIngredients)
+        }
+    }
+    val suggestedIds = remember(suggestedTargets) { suggestedTargets.map { it.id }.toSet() }
+
+    val candidates = remember(source, allIngredients, trimmedQuery, suggestedIds) {
+        allIngredients
+            .filter { candidate ->
+                if (source != null && candidate.id == source.id) return@filter false
+                if (trimmedQuery.isEmpty()) {
+                    true
+                } else {
+                    candidate.name.lowercase().contains(trimmedQuery) ||
+                        candidate.category.displayName.lowercase().contains(trimmedQuery)
+                }
+            }
+            .sortedWith(
+                compareBy<Ingredient> { candidate ->
+                    when {
+                        source != null && candidate.category == source.category -> 0
+                        else -> 1
+                    }
+                }.thenBy { it.name.lowercase() }
+            )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = if (isPickingSource) {
+                    "Merge Duplicates"
+                } else {
+                    "Merge \"${source.name}\""
+                },
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            Text(
+                text = if (isPickingSource) {
+                    "Step 1: Choose the duplicate ingredient or spirit to remove."
+                } else {
+                    "Choose the item to keep. All recipes and base spirits using \"${source.name}\" will update to it."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (source != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    sourceId = null
+                                    targetId = null
+                                    searchQuery = ""
+                                }
+                        ) {
+                            Text(
+                                text = "Remove (tap to change)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = source.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (target != null) {
+                            IconButton(
+                                onClick = {
+                                    val oldSource = sourceId
+                                    sourceId = targetId
+                                    targetId = oldSource
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = "Swap source and target",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Keep",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = target?.name ?: "Select below",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (target != null) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        if (isPickingSource) {
+                            "Search duplicate to remove..."
+                        } else {
+                            "Search item to keep..."
+                        }
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Clear,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (suggestedTargets.isNotEmpty()) {
+                    item(key = "suggested_header") {
+                        Text(
+                            text = "Suggested matches",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(suggestedTargets, key = { "suggested_${it.id}" }) { candidate ->
+                        MergeCandidateRow(
+                            ingredient = candidate,
+                            usageCount = recipeCountByIngredientId[candidate.id] ?: 0,
+                            selected = targetId == candidate.id,
+                            highlighted = true,
+                            onClick = { targetId = candidate.id }
+                        )
+                    }
+                    item(key = "all_header") {
+                        Text(
+                            text = "All ingredients",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                }
+
+                val remainingCandidates = if (suggestedIds.isNotEmpty()) {
+                    candidates.filterNot { it.id in suggestedIds }
+                } else {
+                    candidates
+                }
+
+                items(remainingCandidates, key = { "cand_${it.id}" }) { candidate ->
+                    MergeCandidateRow(
+                        ingredient = candidate,
+                        usageCount = recipeCountByIngredientId[candidate.id] ?: 0,
+                        selected = !isPickingSource && targetId == candidate.id,
+                        highlighted = false,
+                        onClick = {
+                            if (isPickingSource) {
+                                sourceId = candidate.id
+                                targetId = null
+                                searchQuery = ""
+                            } else {
+                                targetId = candidate.id
+                            }
+                        }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (source != null && target != null) {
+                            onMerge(source, target)
+                        }
+                    },
+                    enabled = source != null && target != null
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Merge,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Merge")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MergeCandidateRow(
+    ingredient: Ingredient,
+    usageCount: Int,
+    selected: Boolean,
+    highlighted: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        highlighted -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = ingredient.name,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = buildString {
+                        append(ingredient.category.displayName)
+                        if (usageCount > 0) {
+                            append(" • ")
+                            append(usageCount)
+                            append(if (usageCount == 1) " recipe" else " recipes")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Selected",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 
@@ -410,7 +1158,7 @@ private fun AddIngredientBottomSheet(
                     onClick = { onAdd(name, selectedCategory) },
                     enabled = name.trim().isNotEmpty()
                 ) {
-                    Text("Add & Mark On Hand")
+                    Text("Add")
                 }
             }
         }

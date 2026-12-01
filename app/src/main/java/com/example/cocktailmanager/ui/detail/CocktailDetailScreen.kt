@@ -1,5 +1,7 @@
 package com.example.cocktailmanager.ui.detail
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +50,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cocktailmanager.ui.components.EmptyStateCard
@@ -198,7 +202,15 @@ fun CocktailDetailScreen(
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                MatchStatusBadge(match = match)
+                                MatchStatusBadge(
+                                    match = match,
+                                    selected = uiState.highlightMissingIngredients,
+                                    onClick = if (match.missingCount > 0) {
+                                        viewModel::toggleHighlightMissingIngredients
+                                    } else {
+                                        null
+                                    }
+                                )
                             }
                         }
 
@@ -226,6 +238,8 @@ fun CocktailDetailScreen(
             }
 
             item(key = "ingredients_card") {
+                val missingRequiredIds = match.missingRequired.map { it.id }.toSet()
+                val checkedCount = uiState.usedIngredientIds.size
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -246,13 +260,13 @@ fun CocktailDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Tap any item to mark on hand in My Bar",
+                                    text = "Tap items to check off as you make the drink",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Text(
-                                text = "${match.onHandRequiredCount}/${match.requiredCount}",
+                                text = "$checkedCount/${cocktail.ingredients.size}",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -261,27 +275,37 @@ fun CocktailDetailScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         cocktail.ingredients.forEachIndexed { index, item ->
-                            val isOnHand = item.ingredient.isOnHand
+                            val isUsed = item.ingredient.id in uiState.usedIngredientIds
+                            val isMissingHighlighted = uiState.highlightMissingIngredients &&
+                                !item.isOptional &&
+                                item.ingredient.id in missingRequiredIds
+                            val rowBackground by animateColorAsState(
+                                targetValue = if (isMissingHighlighted) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                label = "missingIngredientHighlight"
+                            )
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(rowBackground)
                                     .clickable {
-                                        viewModel.toggleIngredientOnHand(
-                                            ingredientId = item.ingredient.id,
-                                            currentlyOnHand = isOnHand
-                                        )
+                                        viewModel.toggleIngredientUsed(item.ingredient.id)
                                     }
                                     .padding(horizontal = 20.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (isOnHand) {
+                                    imageVector = if (isUsed) {
                                         Icons.Rounded.CheckCircle
                                     } else {
                                         Icons.Rounded.RadioButtonUnchecked
                                     },
-                                    contentDescription = if (isOnHand) "On hand" else "Not on hand",
-                                    tint = if (isOnHand) {
+                                    contentDescription = if (isUsed) "Used" else "Not used yet",
+                                    tint = if (isUsed) {
                                         MaterialTheme.colorScheme.secondary
                                     } else {
                                         MaterialTheme.colorScheme.outline
@@ -293,7 +317,16 @@ fun CocktailDetailScreen(
                                     Text(
                                         text = item.ingredient.name,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        textDecoration = if (isUsed) {
+                                            TextDecoration.LineThrough
+                                        } else {
+                                            TextDecoration.None
+                                        },
+                                        color = if (isUsed) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                     if (item.isOptional) {
                                         Text(
@@ -308,7 +341,11 @@ fun CocktailDetailScreen(
                                     Text(
                                         text = item.amount,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = if (isUsed) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
                                     )
                                 }
                             }

@@ -2,6 +2,7 @@ package com.example.cocktailmanager.ui.editor
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
@@ -48,9 +49,14 @@ data class RecipeEditorUiState(
     val steps: List<EditableStepRow> = listOf(EditableStepRow(rowId = 1)),
     val knownIngredients: List<Ingredient> = emptyList(),
     val nameError: String? = null,
+    val baseSpiritError: String? = null,
     val ingredientsError: String? = null,
+    val unmatchedIngredientRowIds: Set<Int> = emptySet(),
     val instructionsError: String? = null
-)
+) {
+    val knownSpirits: List<Ingredient>
+        get() = knownIngredients.filter { it.category == IngredientCategory.SPIRITS }
+}
 
 class RecipeEditorViewModel(
     private val cocktailId: Long?,
@@ -70,7 +76,32 @@ class RecipeEditorViewModel(
         formState,
         repository.observeAllIngredients()
     ) { form, known ->
-        form.copy(knownIngredients = known)
+        val knownByNormalized = known.associateBy { normalizeIngredientName(it.name) }
+        val prunedUnmatchedRows = form.unmatchedIngredientRowIds.filter { rowId ->
+            val row = form.ingredients.find { it.rowId == rowId }
+            row != null &&
+                row.name.trim().isNotEmpty() &&
+                normalizeIngredientName(row.name) !in knownByNormalized
+        }.toSet()
+
+        val trimmedBaseSpirit = form.baseSpirit.trim()
+        val baseSpiritMatched = trimmedBaseSpirit.isEmpty() ||
+            knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]?.category == IngredientCategory.SPIRITS
+
+        form.copy(
+            knownIngredients = known,
+            baseSpiritError = if (baseSpiritMatched) null else form.baseSpiritError,
+            unmatchedIngredientRowIds = prunedUnmatchedRows,
+            ingredientsError = if (
+                form.ingredientsError != null &&
+                prunedUnmatchedRows.isEmpty() &&
+                form.ingredients.any { it.name.trim().isNotEmpty() }
+            ) {
+                null
+            } else {
+                form.ingredientsError
+            }
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -129,7 +160,41 @@ class RecipeEditorViewModel(
     }
 
     fun onBaseSpiritChange(value: String) {
-        formState.update { it.copy(baseSpirit = value) }
+        formState.update { it.copy(baseSpirit = value, baseSpiritError = null) }
+    }
+
+    fun onSelectBaseSpirit(spirit: Ingredient) {
+        formState.update { it.copy(baseSpirit = spirit.name, baseSpiritError = null) }
+    }
+
+    fun createBaseSpirit() {
+        val trimmed = formState.value.baseSpirit.trim()
+        if (trimmed.isEmpty()) return
+        val normalized = normalizeIngredientName(trimmed)
+        val existing = uiState.value.knownIngredients.find {
+            normalizeIngredientName(it.name) == normalized
+        }
+        if (existing != null) {
+            if (existing.category == IngredientCategory.SPIRITS) {
+                formState.update { it.copy(baseSpirit = existing.name, baseSpiritError = null) }
+            } else {
+                formState.update {
+                    it.copy(
+                        baseSpiritError = "\"${existing.name}\" already exists under ${existing.category.displayName}"
+                    )
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            repository.addIngredient(
+                name = trimmed,
+                category = IngredientCategory.SPIRITS,
+                isOnHand = false
+            )
+            formState.update { it.copy(baseSpirit = trimmed, baseSpiritError = null) }
+        }
     }
 
     fun onCategoryChange(category: CocktailCategory) {
@@ -156,19 +221,28 @@ class RecipeEditorViewModel(
     fun removeIngredientRow(rowId: Int) {
         formState.update { state ->
             val updated = state.ingredients.filterNot { it.rowId == rowId }
+            val remainingUnmatched = state.unmatchedIngredientRowIds - rowId
             state.copy(
-                ingredients = updated.ifEmpty { listOf(EditableIngredientRow(rowId = nextRowId++)) }
+                ingredients = updated.ifEmpty { listOf(EditableIngredientRow(rowId = nextRowId++)) },
+                unmatchedIngredientRowIds = remainingUnmatched,
+                ingredientsError = if (remainingUnmatched.isEmpty()) null else state.ingredientsError
             )
         }
     }
 
     fun updateIngredientName(rowId: Int, name: String) {
-        val knownMatch = uiState.value.knownIngredients.find {
-            it.name.equals(name.trim(), ignoreCase = true)
+        val normalized = normalizeIngredientName(name)
+        val knownMatch = if (normalized.isNotEmpty()) {
+            uiState.value.knownIngredients.find {
+                normalizeIngredientName(it.name) == normalized
+            }
+        } else {
+            null
         }
         formState.update { state ->
             state.copy(
                 ingredientsError = null,
+                unmatchedIngredientRowIds = state.unmatchedIngredientRowIds - rowId,
                 ingredients = state.ingredients.map { row ->
                     if (row.rowId == rowId) {
                         row.copy(
@@ -187,6 +261,7 @@ class RecipeEditorViewModel(
         formState.update { state ->
             state.copy(
                 ingredientsError = null,
+                unmatchedIngredientRowIds = state.unmatchedIngredientRowIds - rowId,
                 ingredients = state.ingredients.map { row ->
                     if (row.rowId == rowId) {
                         row.copy(name = ingredient.name, category = ingredient.category)
@@ -195,6 +270,43 @@ class RecipeEditorViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun createIngredient(rowId: Int) {
+        val row = formState.value.ingredients.find { it.rowId == rowId } ?: return
+        val trimmed = row.name.trim()
+        if (trimmed.isEmpty()) return
+        val normalized = normalizeIngredientName(trimmed)
+        val existing = uiState.value.knownIngredients.find {
+            normalizeIngredientName(it.name) == normalized
+        }
+        if (existing != null) {
+            selectSuggestedIngredient(rowId, existing)
+            return
+        }
+
+        val category = row.category
+        viewModelScope.launch {
+            repository.addIngredient(
+                name = trimmed,
+                category = category,
+                isOnHand = false
+            )
+            formState.update { state ->
+                val remainingUnmatched = state.unmatchedIngredientRowIds - rowId
+                state.copy(
+                    unmatchedIngredientRowIds = remainingUnmatched,
+                    ingredientsError = if (remainingUnmatched.isEmpty()) null else state.ingredientsError,
+                    ingredients = state.ingredients.map { item ->
+                        if (item.rowId == rowId) {
+                            item.copy(name = trimmed, category = category)
+                        } else {
+                            item
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -268,8 +380,11 @@ class RecipeEditorViewModel(
 
     fun save(onSaved: (Long) -> Unit) {
         val current = formState.value
+        val knownIngredients = uiState.value.knownIngredients
+        val knownByNormalized = knownIngredients.associateBy { normalizeIngredientName(it.name) }
+
         val trimmedName = current.name.trim()
-        val validIngredients = current.ingredients
+        val nonEmptyIngredients = current.ingredients
             .map { it.copy(name = it.name.trim(), amount = it.amount.trim()) }
             .filter { it.name.isNotEmpty() }
         val validSteps = current.steps
@@ -277,24 +392,63 @@ class RecipeEditorViewModel(
             .filter { it.isNotEmpty() }
 
         val nameErr = if (trimmedName.isEmpty()) "Please enter a cocktail name" else null
-        val ingErr = if (validIngredients.isEmpty()) "Add at least one ingredient" else null
+
+        val trimmedBaseSpirit = current.baseSpirit.trim()
+        val matchedBaseSpirit = if (trimmedBaseSpirit.isNotEmpty()) {
+            knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]
+        } else {
+            null
+        }
+        val baseSpiritErr = when {
+            trimmedBaseSpirit.isEmpty() -> null
+            matchedBaseSpirit == null ->
+                "Select an existing spirit or create \"$trimmedBaseSpirit\" first"
+            matchedBaseSpirit.category != IngredientCategory.SPIRITS ->
+                "\"${matchedBaseSpirit.name}\" is in ${matchedBaseSpirit.category.displayName}, not Spirits"
+            else -> null
+        }
+
+        val unmatchedRowIds = nonEmptyIngredients
+            .filter { normalizeIngredientName(it.name) !in knownByNormalized }
+            .map { it.rowId }
+            .toSet()
+
+        val ingErr = when {
+            nonEmptyIngredients.isEmpty() -> "Add at least one ingredient"
+            unmatchedRowIds.isNotEmpty() ->
+                "Select existing ingredients or create new ones before saving"
+            else -> null
+        }
+
         val stepErr = if (validSteps.isEmpty()) "Add at least one preparation step" else null
 
-        if (nameErr != null || ingErr != null || stepErr != null) {
+        if (nameErr != null || baseSpiritErr != null || ingErr != null || stepErr != null) {
             formState.update {
                 it.copy(
                     nameError = nameErr,
+                    baseSpiritError = baseSpiritErr,
                     ingredientsError = ingErr,
+                    unmatchedIngredientRowIds = unmatchedRowIds,
                     instructionsError = stepErr
                 )
             }
             return
         }
 
-        val inferredSpirit = current.baseSpirit.trim().ifEmpty {
-            validIngredients.firstOrNull { it.category == IngredientCategory.SPIRITS }?.name
-                ?: "Mixed"
+        val resolvedIngredients = nonEmptyIngredients.map { row ->
+            val existing = knownByNormalized.getValue(normalizeIngredientName(row.name))
+            CocktailIngredientDraft(
+                ingredientName = existing.name,
+                ingredientCategory = existing.category,
+                amount = row.amount,
+                isOptional = row.isOptional
+            )
         }
+
+        val inferredSpirit = matchedBaseSpirit?.name ?: (
+            resolvedIngredients.firstOrNull { it.ingredientCategory == IngredientCategory.SPIRITS }?.ingredientName
+                ?: "Mixed"
+            )
 
         val draft = CocktailDraft(
             id = cocktailId,
@@ -306,14 +460,7 @@ class RecipeEditorViewModel(
             iconColor = current.iconColor,
             garnish = current.garnish.trim(),
             instructions = validSteps,
-            ingredients = validIngredients.map { row ->
-                CocktailIngredientDraft(
-                    ingredientName = row.name,
-                    ingredientCategory = row.category,
-                    amount = row.amount,
-                    isOptional = row.isOptional
-                )
-            },
+            ingredients = resolvedIngredients,
             isFavorite = current.isFavorite,
             isCustom = if (cocktailId == null) true else current.isCustom
         )

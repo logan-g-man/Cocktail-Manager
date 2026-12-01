@@ -1,5 +1,6 @@
 package com.example.cocktailmanager.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,9 +44,11 @@ import com.example.cocktailmanager.domain.model.CocktailMatchStatus
 @Composable
 fun MatchStatusBadge(
     match: CocktailMatch,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null
 ) {
-    val (containerColor, contentColor, icon, text) = when (match.status) {
+    val (baseContainerColor, baseContentColor, icon, text) = when (match.status) {
         CocktailMatchStatus.CAN_MAKE -> Quadruple(
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer,
@@ -65,12 +69,23 @@ fun MatchStatusBadge(
         )
     }
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = containerColor,
-        contentColor = contentColor
-    ) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        baseContainerColor
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        baseContentColor
+    }
+    val border = if (selected) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+    } else {
+        null
+    }
+
+    val badgeContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -86,6 +101,27 @@ fun MatchStatusBadge(
                 style = MaterialTheme.typography.labelMedium
             )
         }
+    }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(50),
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            content = badgeContent
+        )
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(50),
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            content = badgeContent
+        )
     }
 }
 
@@ -151,9 +187,34 @@ private data class Quadruple<A, B, C, D>(
 )
 
 class OutsideTapFocusController {
+    private class TargetState {
+        var boundsInRoot: Rect? = null
+        var isFocused: Boolean = false
+    }
+
     var containerOriginInRoot: Offset = Offset.Zero
-    var targetBoundsInRoot: Rect? = null
-    var isTargetFocused: Boolean = false
+    private val targets = mutableMapOf<Any, TargetState>()
+
+    internal fun updateBounds(key: Any, bounds: Rect) {
+        targets.getOrPut(key) { TargetState() }.boundsInRoot = bounds
+    }
+
+    internal fun updateFocus(key: Any, isFocused: Boolean) {
+        targets.getOrPut(key) { TargetState() }.isFocused = isFocused
+    }
+
+    internal fun unregister(key: Any) {
+        targets.remove(key)
+    }
+
+    internal val hasFocusedTarget: Boolean
+        get() = targets.values.any { it.isFocused }
+
+    internal fun containsPoint(pointInRoot: Offset): Boolean =
+        targets.values.any { target ->
+            val bounds = target.boundsInRoot
+            bounds != null && bounds.contains(pointInRoot)
+        }
 }
 
 @Composable
@@ -165,7 +226,9 @@ fun Modifier.clearFocusOnOutsideTap(
     focusManager: FocusManager
 ): Modifier = this
     .onGloballyPositioned { coordinates ->
-        controller.containerOriginInRoot = coordinates.positionInRoot()
+        if (coordinates.isAttached) {
+            controller.containerOriginInRoot = coordinates.positionInRoot()
+        }
     }
     .pointerInput(controller, focusManager) {
         awaitEachGesture {
@@ -173,22 +236,30 @@ fun Modifier.clearFocusOnOutsideTap(
                 requireUnconsumed = false,
                 pass = PointerEventPass.Initial
             )
-            if (controller.isTargetFocused) {
+            if (controller.hasFocusedTarget) {
                 val tapInRoot = down.position + controller.containerOriginInRoot
-                val bounds = controller.targetBoundsInRoot
-                if (bounds == null || !bounds.contains(tapInRoot)) {
+                if (!controller.containsPoint(tapInRoot)) {
                     focusManager.clearFocus()
                 }
             }
         }
     }
 
+@Composable
 fun Modifier.outsideTapFocusTarget(
     controller: OutsideTapFocusController
-): Modifier = this
-    .onGloballyPositioned { coordinates ->
-        controller.targetBoundsInRoot = coordinates.boundsInRoot()
+): Modifier {
+    val key = remember { Any() }
+    DisposableEffect(controller, key) {
+        onDispose { controller.unregister(key) }
     }
-    .onFocusChanged { state ->
-        controller.isTargetFocused = state.isFocused
-    }
+    return this
+        .onGloballyPositioned { coordinates ->
+            if (coordinates.isAttached) {
+                controller.updateBounds(key, coordinates.boundsInRoot())
+            }
+        }
+        .onFocusChanged { state ->
+            controller.updateFocus(key, state.hasFocus)
+        }
+}

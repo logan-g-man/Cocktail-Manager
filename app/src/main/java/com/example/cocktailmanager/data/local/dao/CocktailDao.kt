@@ -19,6 +19,10 @@ interface CocktailDao {
     fun observeAllCocktails(): Flow<List<CocktailWithIngredientDetails>>
 
     @Transaction
+    @Query("SELECT * FROM cocktails")
+    suspend fun getAllCocktailsWithIngredients(): List<CocktailWithIngredientDetails>
+
+    @Transaction
     @Query("SELECT * FROM cocktails WHERE id = :cocktailId")
     fun observeCocktailById(cocktailId: Long): Flow<CocktailWithIngredientDetails?>
 
@@ -38,15 +42,41 @@ interface CocktailDao {
     @Update
     suspend fun updateCocktail(cocktail: CocktailEntity)
 
+    @Query("UPDATE cocktails SET baseSpirit = :baseSpirit WHERE id = :cocktailId")
+    suspend fun updateBaseSpirit(cocktailId: Long, baseSpirit: String)
+
     @Query("UPDATE cocktails SET isFavorite = :isFavorite WHERE id = :cocktailId")
     suspend fun setFavorite(cocktailId: Long, isFavorite: Boolean)
 
     @Query("DELETE FROM cocktails WHERE id = :cocktailId")
     suspend fun deleteCocktailById(cocktailId: Long)
 
+    @Query("SELECT * FROM cocktail_ingredients WHERE ingredientId = :ingredientId")
+    suspend fun getCrossRefsForIngredient(ingredientId: Long): List<CocktailIngredientCrossRef>
+
+    @Query(
+        """
+        SELECT * FROM cocktail_ingredients
+        WHERE cocktailId = :cocktailId AND ingredientId = :ingredientId
+        LIMIT 1
+        """
+    )
+    suspend fun findCrossRef(cocktailId: Long, ingredientId: Long): CocktailIngredientCrossRef?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCrossRef(ref: CocktailIngredientCrossRef)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCrossRefs(refs: List<CocktailIngredientCrossRef>)
 
     @Query("DELETE FROM cocktail_ingredients WHERE cocktailId = :cocktailId")
     suspend fun deleteCrossRefsForCocktail(cocktailId: Long)
+
+    @Query(
+        """
+        DELETE FROM cocktail_ingredients
+        WHERE cocktailId = :cocktailId AND ingredientId = :ingredientId
+        """
+    )
+    suspend fun deleteCrossRef(cocktailId: Long, ingredientId: Long)
 }

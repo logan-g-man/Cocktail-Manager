@@ -1,0 +1,109 @@
+<p align="center">
+  <img src="play-store-assets/feature-graphic-1024x500.png" alt="Cocktail Manager Banner" width="760" />
+</p>
+
+# Cocktail Manager
+
+An offline-first Android app for tracking your home bar inventory, discovering cocktails you can mix right now, building smart shopping lists, and saving custom recipes—built with Kotlin, Jetpack Compose, Material 3, and Room.
+
+> **100% Offline & Private:** Cocktail Manager requests no `INTERNET` permission, requires no account, contains no ads or analytics SDKs, and stores all data locally on your device.
+
+---
+
+## Features
+
+- **Curated Classic Recipe Library (Explore)**  
+  Ships with 28 classic cocktail recipes (Old Fashioned, Margarita, Negroni, Daiquiri, Manhattan, Espresso Martini, Whiskey Sour, Mojito, Paper Plane, and more), complete with search, filtering, favorites, step-by-step instructions, garnishes, and custom glassware illustrations.
+- **My Bar Inventory**  
+  Track spirits, liqueurs, juices, mixers, syrups, and bitters/garnishes you have on hand. Filter by category, search quickly, or add your own custom ingredients.
+- **Can Make Matcher**  
+  Instantly see which cocktails you can make right now with your stocked bar, plus "Almost There" recipes missing just 1 or 2 ingredients.
+- **Smart Shopping List (Shop)**  
+  Select cocktails you want to make and automatically generate a grouped shopping list of only the missing ingredients—then check off bought bottles and move them directly into **My Bar**.
+- **Custom Recipe Editor**  
+  Create original recipes or customize built-in ones with custom ingredients, measurements, optional garnishes, glassware styles, and drink colors.
+- **Offline Backup & Recipe Sharing**  
+  Export or import a full JSON backup of your recipes and bar inventory via Android's document picker, or share individual recipes as formatted text or a `.json` file through the Android Share Sheet (supports opening `.json` files via `ACTION_VIEW` and `ACTION_SEND`).
+- **Light & Dark Themes**  
+  Edge-to-edge Material 3 design with a warm terracotta/espresso palette and persistent light/dark mode toggle.
+
+---
+
+## Tech Stack
+
+- **Language:** Kotlin (`2.4.21`)
+- **UI:** Jetpack Compose, Material 3 (`compose-bom 2026.06.00`), Navigation Compose (`2.10.2`)
+- **Persistence:** Room (`2.8.5`) with KSP (`2.3.14`), exported schema history (`app/schemas/`), and `SharedPreferences`
+- **Concurrency:** Kotlin Coroutines & StateFlow (`1.11.0`), AndroidX Lifecycle (`2.11.1`)
+- **Build:** Android Gradle Plugin `9.5.3` · Gradle `9.6.0` · R8 code & resource shrinking
+- **SDK Levels:** `minSdk = 24` · `targetSdk = 37` · `compileSdk = 37`
+
+---
+
+## Project Structure
+
+```text
+app/src/main/java/com/example/cocktailmanager/
+├── data/
+│   ├── local/        # Room database, DAOs, entities, type converters, seed data
+│   ├── repository/   # CocktailRepository & RoomCocktailRepository
+│   └── transfer/     # JSON backup/recipe codec, FileProvider sharing, text formatter
+├── domain/model/     # Domain models, enums, CocktailMatcher
+└── ui/
+    ├── canmake/      # "Can Make" matcher screen & ViewModel
+    ├── components/   # Reusable cards, glassware vector illustrations, previews
+    ├── detail/       # Cocktail detail view, favorites, sharing
+    ├── editor/       # Create/edit custom recipe screen & ViewModel
+    ├── explore/      # Recipe library browse, search & filters
+    ├── mybar/        # Bar inventory management screen & ViewModel
+    ├── navigation/   # Bottom bar & NavHost (CocktailApp)
+    ├── shopping/     # Smart shopping list planner & preferences
+    ├── theme/        # Material 3 colors, typography & theme preference
+    └── transfer/     # Backup/import bottom sheet, preview dialog & ViewModel
+```
+
+---
+
+## Building & Running
+
+### Prerequisites
+- Android Studio with JDK 17+ and Android SDK 37 installed
+
+### Debug Build & Tests
+```bash
+# Run unit tests
+./gradlew :app:testDebugUnitTest
+
+# Run release lint checks
+./gradlew :app:lintRelease
+
+# Assemble debug APK
+./gradlew :app:assembleDebug
+```
+
+### Signed Release App Bundle (`.aab`)
+Create a `keystore.properties` file in the project root (ignored by Git):
+
+```properties
+storeFile=path/to/your-upload-key.jks
+storePassword=your-store-password
+keyAlias=your-key-alias
+keyPassword=your-key-password
+```
+
+Then build the signed, R8-optimized release bundle:
+
+```bash
+./gradlew :app:bundleRelease
+```
+
+The signed output is generated at `app/build/outputs/bundle/release/app-release.aab`.
+
+---
+
+## Privacy Policy & Play Store
+
+- **Privacy Policy:** [PRIVACY_POLICY.md](PRIVACY_POLICY.md) · [Web version (GitHub Pages)](https://logan-g-man.github.io/Cocktail-Manager/privacy-policy.html)
+- **Play Store Assets & Listing Guide:** [play-store-assets/STORE_LISTING.md](play-store-assets/STORE_LISTING.md)
+
+*Intended for adults of legal drinking age. Please enjoy responsibly.*

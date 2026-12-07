@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material.icons.rounded.Search
@@ -60,6 +61,7 @@ fun ExploreScreen(
     bottomBarPadding: PaddingValues,
     isDarkMode: Boolean,
     onToggleDarkMode: () -> Unit,
+    onOpenBackupClick: () -> Unit,
     onCocktailClick: (Long) -> Unit,
     onCreateRecipeClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -81,6 +83,12 @@ fun ExploreScreen(
                     Text(text = "Cocktail Manager")
                 },
                 actions = {
+                    IconButton(onClick = onOpenBackupClick) {
+                        Icon(
+                            imageVector = Icons.Rounded.ImportExport,
+                            contentDescription = "Backup and import"
+                        )
+                    }
                     IconButton(onClick = onToggleDarkMode) {
                         Icon(
                             imageVector = if (isDarkMode) {

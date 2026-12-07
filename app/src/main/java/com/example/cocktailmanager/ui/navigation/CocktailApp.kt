@@ -1,5 +1,8 @@
 package com.example.cocktailmanager.ui.navigation
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -16,11 +19,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -33,6 +48,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.data.transfer.ShareFileHelper
 import com.example.cocktailmanager.ui.canmake.CanMakeScreen
 import com.example.cocktailmanager.ui.canmake.CanMakeViewModel
 import com.example.cocktailmanager.ui.detail.CocktailDetailScreen
@@ -46,6 +62,12 @@ import com.example.cocktailmanager.ui.mybar.MyBarViewModel
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import com.example.cocktailmanager.ui.shopping.ShoppingScreen
 import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
+import com.example.cocktailmanager.ui.transfer.BackupAndImportBottomSheet
+import com.example.cocktailmanager.ui.transfer.BackupTransferViewModel
+import com.example.cocktailmanager.ui.transfer.ImportPreviewDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class TopLevelTab(
     val route: String,
@@ -94,11 +116,80 @@ fun CocktailApp(
     shoppingPreferences: ShoppingPreferences? = null,
     isDarkMode: Boolean,
     onToggleDarkMode: () -> Unit,
+    incomingImportUri: Uri? = null,
+    onConsumeIncomingImportUri: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val transferViewModel: BackupTransferViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { BackupTransferViewModel(repository) }
+        }
+    )
+    val transferState by transferViewModel.uiState.collectAsStateWithLifecycle()
+    var showBackupSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingSaveBackupJson by remember { mutableStateOf<String?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ShareFileHelper.JSON_MIME_TYPE)
+    ) { destinationUri ->
+        val jsonToWrite = pendingSaveBackupJson
+        pendingSaveBackupJson = null
+        if (destinationUri == null || jsonToWrite == null) return@rememberLauncherForActivityResult
+
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ShareFileHelper.writeTextToUri(context, destinationUri, jsonToWrite)
+            }
+            if (result.isSuccess) {
+                transferViewModel.showFeedback("Backup saved")
+            } else {
+                transferViewModel.showFeedback(
+                    result.exceptionOrNull()?.message ?: "Failed to save backup file."
+                )
+            }
+        }
+    }
+
+    val openImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { sourceUri ->
+        if (sourceUri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                ShareFileHelper.readTextFromUri(context, sourceUri)
+            }
+            transferViewModel.inspectIncomingJson(readResult)
+        }
+    }
+
+    LaunchedEffect(incomingImportUri) {
+        val uri = incomingImportUri ?: return@LaunchedEffect
+        onConsumeIncomingImportUri()
+        val readResult = withContext(Dispatchers.IO) {
+            ShareFileHelper.readTextFromUri(context, uri)
+        }
+        transferViewModel.inspectIncomingJson(readResult)
+    }
+
+    LaunchedEffect(transferState.feedback) {
+        val feedback = transferState.feedback ?: return@LaunchedEffect
+        transferViewModel.dismissFeedback()
+        val result = snackbarHostState.showSnackbar(
+            message = feedback.message,
+            actionLabel = if (feedback.openCocktailId != null) "View" else null,
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed && feedback.openCocktailId != null) {
+            navController.navigate(Routes.detail(feedback.openCocktailId))
+        }
+    }
 
     val topLevelRoutes = TopLevelTab.entries.map { it.route }.toSet()
     val currentRoute = currentDestination?.route
@@ -118,6 +209,7 @@ fun CocktailApp(
 
     Scaffold(
         modifier = modifier,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
@@ -170,6 +262,7 @@ fun CocktailApp(
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     isDarkMode = isDarkMode,
                     onToggleDarkMode = onToggleDarkMode,
+                    onOpenBackupClick = { showBackupSheet = true },
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onCreateRecipeClick = { navController.navigate(Routes.editor()) }
                 )
@@ -231,7 +324,8 @@ fun CocktailApp(
                 CocktailDetailScreen(
                     viewModel = vm,
                     onNavigateBack = { navController.popBackStack() },
-                    onEditClick = { id -> navController.navigate(Routes.editor(id)) }
+                    onEditClick = { id -> navController.navigate(Routes.editor(id)) },
+                    onShareError = { message -> transferViewModel.showFeedback(message) }
                 )
             }
 
@@ -267,5 +361,47 @@ fun CocktailApp(
                 )
             }
         }
+    }
+
+    if (showBackupSheet) {
+        BackupAndImportBottomSheet(
+            isBusy = transferState.isBusy,
+            onDismiss = { showBackupSheet = false },
+            onSaveBackupToFile = {
+                transferViewModel.prepareBackupJson { fileName, json ->
+                    pendingSaveBackupJson = json
+                    saveBackupLauncher.launch(fileName)
+                }
+            },
+            onShareBackupFile = {
+                transferViewModel.prepareBackupJson { fileName, json ->
+                    val shareResult = ShareFileHelper.shareJsonFile(
+                        context = context,
+                        fileName = fileName,
+                        json = json,
+                        chooserTitle = "Share Cocktail Manager Backup"
+                    )
+                    shareResult.onFailure { error ->
+                        transferViewModel.showFeedback(
+                            error.message ?: "Could not share backup file."
+                        )
+                    }
+                }
+            },
+            onImportFromFile = {
+                openImportLauncher.launch(ShareFileHelper.IMPORT_MIME_TYPES)
+            }
+        )
+    }
+
+    transferState.pendingImport?.let { preview ->
+        ImportPreviewDialog(
+            preview = preview,
+            selectedMode = transferState.selectedMode,
+            isBusy = transferState.isBusy,
+            onSelectMode = transferViewModel::selectImportMode,
+            onConfirm = transferViewModel::confirmImport,
+            onDismiss = transferViewModel::dismissImportPreview
+        )
     }
 }

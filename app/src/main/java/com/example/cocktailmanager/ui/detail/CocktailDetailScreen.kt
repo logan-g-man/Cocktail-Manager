@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,12 +53,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.data.transfer.CocktailBackupCodec
+import com.example.cocktailmanager.data.transfer.RecipeTextFormatter
+import com.example.cocktailmanager.data.transfer.ShareFileHelper
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.MatchStatusBadge
+import com.example.cocktailmanager.ui.transfer.ShareRecipeBottomSheet
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -65,11 +71,14 @@ fun CocktailDetailScreen(
     viewModel: CocktailDetailViewModel,
     onNavigateBack: () -> Unit,
     onEditClick: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onShareError: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val context = LocalContext.current
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var showShareSheet by rememberSaveable { mutableStateOf(false) }
 
     val match = uiState.match
     val cocktail = match?.cocktail
@@ -108,6 +117,12 @@ fun CocktailDetailScreen(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
+                            )
+                        }
+                        IconButton(onClick = { showShareSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share recipe"
                             )
                         }
                         IconButton(onClick = { onEditClick(cocktail.id) }) {
@@ -428,6 +443,33 @@ fun CocktailDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showShareSheet && cocktail != null) {
+        ShareRecipeBottomSheet(
+            recipeName = cocktail.name,
+            onDismiss = { showShareSheet = false },
+            onShareAsText = {
+                val formatted = RecipeTextFormatter.format(cocktail)
+                ShareFileHelper.sharePlainText(
+                    context = context,
+                    subject = cocktail.name,
+                    text = formatted
+                )
+            },
+            onShareAsFile = {
+                val json = CocktailBackupCodec.encodeSingleRecipe(cocktail)
+                val fileName = ShareFileHelper.recipeFileName(cocktail.name)
+                ShareFileHelper.shareJsonFile(
+                    context = context,
+                    fileName = fileName,
+                    json = json,
+                    chooserTitle = "Share ${cocktail.name}"
+                ).onFailure { error ->
+                    onShareError(error.message ?: "Could not share recipe file.")
                 }
             }
         )

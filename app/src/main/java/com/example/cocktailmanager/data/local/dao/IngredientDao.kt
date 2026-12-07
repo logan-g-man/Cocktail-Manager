@@ -14,6 +14,9 @@ interface IngredientDao {
     @Query("SELECT * FROM ingredients ORDER BY name COLLATE NOCASE ASC")
     fun observeAllIngredients(): Flow<List<IngredientEntity>>
 
+    @Query("SELECT * FROM ingredients ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAllIngredients(): List<IngredientEntity>
+
     @Query("SELECT * FROM ingredients WHERE id = :ingredientId LIMIT 1")
     suspend fun findById(ingredientId: Long): IngredientEntity?
 
@@ -39,6 +42,9 @@ interface IngredientDao {
 
     @Query("DELETE FROM ingredients WHERE id = :ingredientId")
     suspend fun deleteIngredientById(ingredientId: Long)
+
+    @Query("DELETE FROM ingredients")
+    suspend fun deleteAllIngredients()
 
     @Query("UPDATE ingredients SET isOnHand = :isOnHand WHERE id = :ingredientId")
     suspend fun setOnHand(ingredientId: Long, isOnHand: Boolean)

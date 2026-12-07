@@ -4,6 +4,13 @@ import com.example.cocktailmanager.data.local.SeedData
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.data.transfer.BackupPayloadType
+import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
+import com.example.cocktailmanager.data.transfer.ImportMode
+import com.example.cocktailmanager.data.transfer.ImportPreview
+import com.example.cocktailmanager.data.transfer.ImportResult
+import com.example.cocktailmanager.data.transfer.toDraft
+import com.example.cocktailmanager.data.transfer.toExportItem
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
@@ -758,6 +765,162 @@ private class FakeCocktailRepository : CocktailRepository {
 
     override suspend fun deleteCocktail(cocktailId: Long) {
         cocktailsFlow.value = cocktailsFlow.value.filterNot { it.id == cocktailId }
+    }
+
+    override suspend fun exportFullBackup(): CocktailBackupPayload {
+        return CocktailBackupPayload(
+            schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
+            type = BackupPayloadType.BACKUP,
+            exportedAt = 0L,
+            recipes = cocktailsFlow.value
+                .sortedBy { it.name.lowercase() }
+                .map { it.toExportItem(includeFavorite = true) },
+            barIngredients = ingredientsFlow.value
+                .sortedBy { it.name.lowercase() }
+                .map { it.toExportItem() }
+        )
+    }
+
+    override suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview {
+        val existingNames = cocktailsFlow.value.map { it.name.trim().lowercase() }.toSet()
+        var newCount = 0
+        var matchingCount = 0
+        val seen = mutableSetOf<String>()
+        payload.recipes.forEach { recipe ->
+            val key = recipe.name.trim().lowercase()
+            if (key.isEmpty() || !seen.add(key)) return@forEach
+            if (key in existingNames) matchingCount++ else newCount++
+        }
+        return ImportPreview(
+            payload = payload,
+            newRecipeCount = newCount,
+            matchingRecipeCount = matchingCount,
+            totalInventoryCount = payload.barIngredients.size,
+            onHandInventoryCount = payload.barIngredients.count { it.isOnHand }
+        )
+    }
+
+    override suspend fun importBackup(
+        payload: CocktailBackupPayload,
+        mode: ImportMode
+    ): ImportResult {
+        var added = 0
+        var updated = 0
+        var inventoryRestored = 0
+        var onHandRestored = 0
+        var singleId: Long? = null
+        val isFullBackup = payload.type == BackupPayloadType.BACKUP
+
+        when (mode) {
+            ImportMode.REPLACE_ALL -> {
+                cocktailsFlow.value = emptyList()
+                ingredientsFlow.value = emptyList()
+                payload.barIngredients.forEach { item ->
+                    val id = addIngredient(item.name, item.category, item.isOnHand)
+                    setIngredientOnHand(id, item.isOnHand)
+                    inventoryRestored++
+                    if (item.isOnHand) onHandRestored++
+                }
+                payload.recipes.forEach { recipe ->
+                    val id = saveCocktail(
+                        recipe.toDraft(
+                            existingId = null,
+                            isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
+                            isCustomOverride = if (isFullBackup) recipe.isCustom else true
+                        )
+                    )
+                    added++
+                    if (payload.recipes.size == 1) singleId = id
+                }
+            }
+
+            ImportMode.MERGE_UPDATE -> {
+                payload.barIngredients.forEach { item ->
+                    val normalized = normalizeIngredientName(item.name)
+                    val existing = ingredientsFlow.value.find {
+                        normalizeIngredientName(it.name) == normalized
+                    }
+                    if (existing != null) {
+                        ingredientsFlow.value = ingredientsFlow.value.map {
+                            if (it.id == existing.id) {
+                                it.copy(category = item.category, isOnHand = item.isOnHand)
+                            } else {
+                                it
+                            }
+                        }
+                    } else {
+                        addIngredient(item.name, item.category, item.isOnHand)
+                    }
+                    inventoryRestored++
+                    if (item.isOnHand) onHandRestored++
+                }
+                syncCocktailIngredients()
+
+                payload.recipes.forEach { recipe ->
+                    val existing = cocktailsFlow.value.find {
+                        it.name.trim().equals(recipe.name.trim(), ignoreCase = true)
+                    }
+                    val id = if (existing != null) {
+                        updated++
+                        saveCocktail(
+                            recipe.toDraft(
+                                existingId = existing.id,
+                                isFavoriteOverride = if (isFullBackup) recipe.isFavorite else existing.isFavorite,
+                                isCustomOverride = if (isFullBackup) recipe.isCustom else existing.isCustom
+                            )
+                        )
+                    } else {
+                        added++
+                        saveCocktail(
+                            recipe.toDraft(
+                                existingId = null,
+                                isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
+                                isCustomOverride = if (isFullBackup) recipe.isCustom else true
+                            )
+                        )
+                    }
+                    if (payload.recipes.size == 1) singleId = id
+                }
+            }
+
+            ImportMode.IMPORT_AS_COPY -> {
+                payload.barIngredients.forEach { item ->
+                    val normalized = normalizeIngredientName(item.name)
+                    val exists = ingredientsFlow.value.any {
+                        normalizeIngredientName(it.name) == normalized
+                    }
+                    if (!exists) {
+                        addIngredient(item.name, item.category, item.isOnHand)
+                        inventoryRestored++
+                        if (item.isOnHand) onHandRestored++
+                    }
+                }
+                val existingNames = cocktailsFlow.value
+                    .map { it.name.trim().lowercase() }
+                    .toMutableSet()
+                payload.recipes.forEach { recipe ->
+                    val base = recipe.name.trim()
+                    var candidate = base
+                    var suffix = 1
+                    while (candidate.lowercase() in existingNames) {
+                        candidate = if (suffix == 1) "$base (Imported)" else "$base (Imported $suffix)"
+                        suffix++
+                    }
+                    existingNames.add(candidate.lowercase())
+                    val id = saveCocktail(
+                        recipe.toDraft(
+                            existingId = null,
+                            overrideName = candidate,
+                            isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
+                            isCustomOverride = true
+                        )
+                    )
+                    added++
+                    if (payload.recipes.size == 1) singleId = id
+                }
+            }
+        }
+        return ImportResult(added, updated, inventoryRestored, onHandRestored, singleId)
     }
 
     override suspend fun seedIfEmpty() {

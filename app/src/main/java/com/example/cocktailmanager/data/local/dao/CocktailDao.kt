@@ -51,6 +51,9 @@ interface CocktailDao {
     @Query("DELETE FROM cocktails WHERE id = :cocktailId")
     suspend fun deleteCocktailById(cocktailId: Long)
 
+    @Query("DELETE FROM cocktails")
+    suspend fun deleteAllCocktails()
+
     @Query("SELECT * FROM cocktail_ingredients WHERE ingredientId = :ingredientId")
     suspend fun getCrossRefsForIngredient(ingredientId: Long): List<CocktailIngredientCrossRef>
 

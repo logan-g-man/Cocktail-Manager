@@ -113,12 +113,12 @@ private object Routes {
 @Composable
 fun CocktailApp(
     repository: CocktailRepository,
-    shoppingPreferences: ShoppingPreferences? = null,
     isDarkMode: Boolean,
     onToggleDarkMode: () -> Unit,
+    modifier: Modifier = Modifier,
+    shoppingPreferences: ShoppingPreferences? = null,
     incomingImportUri: Uri? = null,
-    onConsumeIncomingImportUri: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onConsumeIncomingImportUri: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()

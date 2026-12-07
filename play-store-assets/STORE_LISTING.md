@@ -84,13 +84,21 @@ Initial release of Cocktail Manager:
 
 ## 3. Store Graphics Checklist
 
-All graphic assets are generated in `play-store-assets/`:
+Generated graphic assets in `play-store-assets/`:
 
-| Asset | File | Dimensions | Requirement |
-| :--- | :--- | :--- | :--- |
-| App icon | `play-store-assets/app-icon-512.png` | 512 × 512 px PNG | 32-bit PNG, max 1 MB |
-| Feature graphic | `play-store-assets/feature-graphic-1024x500.png` | 1024 × 500 px PNG | PNG/JPEG, max 15 MB |
-| Phone screenshots | `play-store-assets/screenshots/*.png` | 1080 × 2400 px PNG (or 9:16) | Min 2, recommended 4–8 |
+| Asset | File | Status | Dimensions | Requirement |
+| :--- | :--- | :--- | :--- | :--- |
+| App icon | `play-store-assets/app-icon-512.png` | Ready | 512 × 512 px PNG | 32-bit PNG, max 1 MB |
+| Feature graphic | `play-store-assets/feature-graphic-1024x500.png` | Ready | 1024 × 500 px PNG | PNG/JPEG, max 15 MB |
+| Phone screenshots | Capture from device / emulator (min 2, recommended 5) | To capture | 9:16 portrait PNG/JPEG (e.g., 1080 × 2400) | Min 2, max 8 |
+
+### Recommended Screenshots to Capture (30 seconds in Android Studio)
+Run the app on your phone or Android Studio emulator and use **Running Devices → Take Screenshot** (or `adb exec-out screencap -p > screen.png`) for these 5 screens:
+1. **Explore** — Recipe library with glassware illustrations and category filters
+2. **Cocktail Detail** — Classic recipe (e.g., Old Fashioned or Negroni) showing ingredients, garnishes, and step-by-step instructions
+3. **My Bar** — Stocked spirits, liqueurs, and mixers checked off
+4. **Can Make** — Cocktails ready to mix right now + "Almost There" matches
+5. **Shop** — Smart shopping list grouping missing ingredients for selected cocktails
 
 ---
 

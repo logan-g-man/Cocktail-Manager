@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="play-store-assets/feature-graphic-1024x500.png" alt="Cocktail Manager Banner" width="760" />
-</p>
-
 # Cocktail Manager
 
 An offline-first Android app for tracking your home bar inventory, discovering cocktails you can mix right now, building smart shopping lists, and saving custom recipes—built with Kotlin, Jetpack Compose, Material 3, and Room.

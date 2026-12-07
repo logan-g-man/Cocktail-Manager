@@ -3,6 +3,7 @@ package com.example.cocktailmanager
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.BadParcelableException
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.data.transfer.ShareFileHelper
 import com.example.cocktailmanager.ui.navigation.CocktailApp
 import com.example.cocktailmanager.ui.theme.CocktailManagerTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,18 +71,23 @@ class MainActivity : ComponentActivity() {
 
     private fun extractIncomingUri(intent: Intent?): Uri? {
         if (intent == null) return null
-        val uri = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(
-                intent,
-                Intent.EXTRA_STREAM,
-                Uri::class.java
-            )
-            else -> null
+        val uri = try {
+            when (intent.action) {
+                Intent.ACTION_VIEW -> intent.data
+                Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(
+                    intent,
+                    Intent.EXTRA_STREAM,
+                    Uri::class.java
+                )
+                else -> null
+            }
+        } catch (_: BadParcelableException) {
+            null
+        } catch (_: RuntimeException) {
+            null
         } ?: return null
 
-        val scheme = uri.scheme?.lowercase()
-        return if (scheme == "content" || scheme == "file") uri else null
+        return uri.takeIf { ShareFileHelper.isAllowedIncomingUri(it, packageName) }
     }
 
     private fun applySystemBarStyle(isDarkMode: Boolean) {

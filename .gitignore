@@ -15,4 +15,11 @@
 local.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
 keystore.properties
+google-services.json
+.env
+.kotlin/
+.scratch/

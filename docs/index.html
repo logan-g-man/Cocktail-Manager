@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cocktail Manager — Offline Home Bar Companion</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #FFF8F6;
+            --surface: #FCEAE4;
+            --text: #231917;
+            --muted: #53433E;
+            --accent: #9A4522;
+            --border: #D8C2BA;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #1A110F;
+                --surface: #271D1B;
+                --text: #F0DFD8;
+                --muted: #D8C2BA;
+                --accent: #FFB59A;
+                --border: #53433E;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 2.5rem 1.25rem 4rem;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.65;
+            background: var(--bg);
+            color: var(--text);
+        }
+        main {
+            max-width: 720px;
+            margin: 0 auto;
+        }
+        header {
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 1.25rem;
+            margin-bottom: 1.75rem;
+        }
+        h1 {
+            margin: 0 0 0.4rem;
+            font-size: 2rem;
+            color: var(--accent);
+        }
+        .subtitle {
+            color: var(--muted);
+            font-size: 1.05rem;
+            margin: 0;
+        }
+        .card {
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 1.25rem 1.4rem;
+            margin: 1.5rem 0;
+        }
+        h2 {
+            margin-top: 1.75rem;
+            margin-bottom: 0.5rem;
+            font-size: 1.2rem;
+            color: var(--accent);
+        }
+        ul {
+            padding-left: 1.3rem;
+        }
+        li {
+            margin-bottom: 0.45rem;
+        }
+        .links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.85rem;
+            margin-top: 1.75rem;
+        }
+        .links a {
+            display: inline-block;
+            padding: 0.6rem 1.1rem;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            color: var(--accent);
+            text-decoration: none;
+            font-weight: 600;
+        }
+        .links a:hover {
+            background: var(--surface);
+        }
+        footer {
+            margin-top: 2.5rem;
+            padding-top: 1rem;
+            border-top: 1px solid var(--border);
+            color: var(--muted);
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Cocktail Manager</h1>
+        <p class="subtitle">Offline home bar inventory, cocktail recipe matcher, and smart shopping list for Android.</p>
+    </header>
+
+    <div class="card">
+        <strong>100% Offline &amp; Private:</strong> No account required, no ads, no tracking, and no internet permission. All recipes and bar inventory stay privately on your device.
+    </div>
+
+    <h2>Features</h2>
+    <ul>
+        <li><strong>28 Classic Recipes:</strong> Curated cocktail library with step-by-step instructions, garnishes, and glassware illustrations.</li>
+        <li><strong>My Bar Inventory:</strong> Track spirits, liqueurs, juices, mixers, syrups, and bitters on hand.</li>
+        <li><strong>Can Make Matcher:</strong> Instantly discover cocktails you can make right now—or drinks missing only 1–2 ingredients.</li>
+        <li><strong>Smart Shopping List:</strong> Pick cocktails to plan and generate a grouped list of only the missing ingredients you need.</li>
+        <li><strong>Custom Recipes &amp; Backups:</strong> Create or edit recipes, export/import JSON backups, and share recipes with friends.</li>
+    </ul>
+
+    <div class="links">
+        <a href="privacy-policy.html">Privacy Policy</a>
+        <a href="https://github.com/logan-g-man/Cocktail-Manager">GitHub Repository</a>
+        <a href="mailto:gerhard.logan@gmail.com">Support Email</a>
+    </div>
+
+    <footer>
+        Intended for adults of legal drinking age. Please enjoy responsibly.
+    </footer>
+</main>
+</body>
+</html>

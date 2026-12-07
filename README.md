@@ -4,6 +4,12 @@ An offline-first Android app for tracking your home bar inventory, discovering c
 
 > **100% Offline & Private:** Cocktail Manager requests no `INTERNET` permission, requires no account, contains no ads or analytics SDKs, and stores all data locally on your device.
 
+## How to install:
+
+1. Join the Google Group: https://groups.google.com/u/3/g/cocktail-manager-alpha-testing
+2. Opt-in to Alpha testing: *pending*
+3. Install the app on Google Play Store
+
 ---
 
 ## Features

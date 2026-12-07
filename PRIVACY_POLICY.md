@@ -46,4 +46,4 @@ If future versions of Cocktail Manager change how data is handled, this Privacy 
 ## 8. Contact
 
 If you have questions about this Privacy Policy, please contact the developer at:  
-**Email:** gerhard.logan@gmail.com
+**Email:** logan.g.man.development@gmail.com

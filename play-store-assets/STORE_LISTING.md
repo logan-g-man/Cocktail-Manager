@@ -77,7 +77,7 @@ Initial release of Cocktail Manager:
 - **Free or paid**: Free
 - **Category**: Food & Drink
 - **Tags** (optional, up to 5): `Food & drink`, `Recipes`
-- **Contact email**: `gerhard.logan@gmail.com` (or your preferred public Play Store support email)
+- **Contact email**: `logan.g.man.development@gmail.com`
 - **Website** (optional): `https://github.com/logan-g-man/Cocktail-Manager`
 
 ---

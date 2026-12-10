@@ -64,11 +64,21 @@
             font-size: 1.2rem;
             color: var(--accent);
         }
-        ul {
+        ul, ol {
             padding-left: 1.3rem;
         }
         li {
             margin-bottom: 0.45rem;
+        }
+        a {
+            color: var(--accent);
+        }
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.9em;
+            background: var(--surface);
+            padding: 0.12rem 0.35rem;
+            border-radius: 4px;
         }
         .links {
             display: flex;
@@ -105,25 +115,37 @@
     </header>
 
     <div class="card">
-        <strong>100% Offline &amp; Private:</strong> No account required, no ads, no tracking, and no internet permission. All recipes and bar inventory stay privately on your device.
+        <strong>100% Offline &amp; Private:</strong> No account required, no ads, no analytics or tracking, and no internet permission. All recipes, custom photos, and bar shelves stay privately on your device.
     </div>
 
     <h2>Features</h2>
     <ul>
-        <li><strong>28 Classic Recipes:</strong> Curated cocktail library with step-by-step instructions, garnishes, and glassware illustrations.</li>
-        <li><strong>My Bar Inventory:</strong> Track spirits, liqueurs, juices, mixers, syrups, and bitters on hand.</li>
-        <li><strong>Can Make Matcher:</strong> Instantly discover cocktails you can make right now—or drinks missing only 1–2 ingredients.</li>
-        <li><strong>Smart Shopping List:</strong> Pick cocktails to plan and generate a grouped list of only the missing ingredients you need.</li>
-        <li><strong>Custom Recipes &amp; Backups:</strong> Create or edit recipes, export/import JSON backups, and share recipes with friends.</li>
+        <li><strong>Expanded Cocktail Starter Library (684 Recipes &amp; 270 Ingredients):</strong> Browse classic and modern recipes derived from Bar Assistant Public Data with ranked search across names, spirits, ingredients, and styles, spirit filters, favorites, alphabetical fast-scrolling, step-by-step instructions, garnishes, and custom Material 3 glassware illustrations.</li>
+        <li><strong>Flexible First-Launch Setup:</strong> Start preloaded with the full 684-recipe starter library or start fresh with an empty custom bar.</li>
+        <li><strong>Custom Cocktail Photos &amp; Display Preferences:</strong> Attach or replace photos on any recipe using Android's permissionless Photo Picker (stored privately as optimized WebP files), with display controls to show custom photos everywhere, only on recipe details, or clean glassware icons everywhere.</li>
+        <li><strong>Multiple Bar Shelves &amp; My Bar Inventory:</strong> Track spirits, liqueurs, juices, mixers, syrups, and bitters/garnishes across one or more custom bar shelves, with category filters, quick search, and custom ingredients.</li>
+        <li><strong>Can Make Matcher:</strong> Instantly discover cocktails you can mix right now with your active bar shelf—plus "Almost There" drinks missing just 1 or 2 ingredients.</li>
+        <li><strong>Per-Shelf Smart Shopping List:</strong> Pick cocktails to plan on each bar shelf and generate a grouped list of only the missing ingredients, then check off bought bottles to move them straight into My Bar.</li>
+        <li><strong>Custom Recipes, Offline Backups &amp; Sharing:</strong> Create or customize recipes (including glassware, drink colors, and photos), export/import full JSON backups, and share recipes as formatted text or <code>.json</code> files.</li>
+        <li><strong>Light &amp; Dark Themes:</strong> Edge-to-edge Material 3 design with a warm terracotta/espresso palette and persistent light/dark mode toggle.</li>
     </ul>
 
+    <h2>Join Alpha Testing</h2>
+    <ol>
+        <li>Join the Google Group: <a href="https://groups.google.com/u/3/g/cocktail-manager-alpha-testing">Cocktail Manager Alpha Testing</a></li>
+        <li>Opt in to Alpha Testing on <a href="https://play.google.com/apps/testing/io.github.logangman.cocktailmanager">the Web</a> or <a href="https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager">Android</a></li>
+        <li>Install from the <a href="https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager">Google Play Store</a></li>
+    </ol>
+
     <div class="links">
+        <a href="https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager">Google Play</a>
         <a href="privacy-policy.html">Privacy Policy</a>
         <a href="https://github.com/logan-g-man/Cocktail-Manager">GitHub Repository</a>
         <a href="mailto:logan.g.man.development@gmail.com">Support Email</a>
     </div>
 
     <footer>
+        Open-source under the MIT License. Starter recipes derived from Bar Assistant Public Data (MIT License).<br />
         Intended for adults of legal drinking age. Please enjoy responsibly.
     </footer>
 </main>

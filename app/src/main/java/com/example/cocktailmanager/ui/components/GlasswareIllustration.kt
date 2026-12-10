@@ -42,14 +42,25 @@ fun drinkColorSwatch(color: DrinkColor): Color {
     }
 }
 
+private val SourContainerLight = Color(0xFFF5DFAA)
+private val SourContainerDark = Color(0xFF3E2F14)
+private val SourAccentLight = Color(0xFF9A5E00)
+private val SourAccentDark = Color(0xFFF0B429)
+
+private val TropicalContainerLight = Color(0xFFC6ECEB)
+private val TropicalContainerDark = Color(0xFF133B3F)
+private val TropicalAccentLight = Color(0xFF007782)
+private val TropicalAccentDark = Color(0xFF3FD0C9)
+
 @Composable
 fun categoryContainerColor(category: CocktailCategory): Color {
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
     return when (category) {
         CocktailCategory.SPIRIT_FORWARD -> scheme.primaryContainer
-        CocktailCategory.SOUR -> scheme.tertiaryContainer
+        CocktailCategory.SOUR -> if (isDark) SourContainerDark else SourContainerLight
         CocktailCategory.REFRESHING -> scheme.secondaryContainer
-        CocktailCategory.TROPICAL -> scheme.tertiaryContainer
+        CocktailCategory.TROPICAL -> if (isDark) TropicalContainerDark else TropicalContainerLight
         CocktailCategory.SPRITZ -> scheme.primaryContainer
         CocktailCategory.CLASSIC -> scheme.surfaceContainerHighest
     }
@@ -58,11 +69,12 @@ fun categoryContainerColor(category: CocktailCategory): Color {
 @Composable
 fun categoryAccentColor(category: CocktailCategory): Color {
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
     return when (category) {
         CocktailCategory.SPIRIT_FORWARD -> scheme.primary
-        CocktailCategory.SOUR -> scheme.tertiary
+        CocktailCategory.SOUR -> if (isDark) SourAccentDark else SourAccentLight
         CocktailCategory.REFRESHING -> scheme.secondary
-        CocktailCategory.TROPICAL -> scheme.tertiary
+        CocktailCategory.TROPICAL -> if (isDark) TropicalAccentDark else TropicalAccentLight
         CocktailCategory.SPRITZ -> scheme.primary
         CocktailCategory.CLASSIC -> scheme.onSurfaceVariant
     }
@@ -88,9 +100,14 @@ fun GlasswareBadge(
     } else {
         categoryContainerColor(category)
     }
-    val liquidColor = customSwatch?.copy(alpha = 0.72f)
-        ?: categoryAccentColor(category).copy(alpha = 0.45f)
-    val outlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+    val liquidColor = when {
+        customSwatch != null -> customSwatch.copy(alpha = 0.72f)
+        category == CocktailCategory.SOUR || category == CocktailCategory.TROPICAL -> {
+            categoryAccentColor(category).copy(alpha = if (isDark) 0.78f else 0.82f)
+        }
+        else -> categoryAccentColor(category).copy(alpha = 0.45f)
+    }
+    val outlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
 
     Box(
         modifier = modifier

@@ -1,9 +1,14 @@
 package com.example.cocktailmanager.ui.editor
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
@@ -43,6 +48,10 @@ data class RecipeEditorUiState(
     val category: CocktailCategory = CocktailCategory.CLASSIC,
     val glassware: GlasswareType = GlasswareType.ROCKS,
     val iconColor: DrinkColor? = null,
+    val imageUri: String? = null,
+    val imageAttribution: String? = null,
+    val isProcessingPhoto: Boolean = false,
+    val photoError: String? = null,
     val isFavorite: Boolean = false,
     val isCustom: Boolean = true,
     val ingredients: List<EditableIngredientRow> = listOf(EditableIngredientRow(rowId = 1)),
@@ -51,8 +60,7 @@ data class RecipeEditorUiState(
     val nameError: String? = null,
     val baseSpiritError: String? = null,
     val ingredientsError: String? = null,
-    val unmatchedIngredientRowIds: Set<Int> = emptySet(),
-    val instructionsError: String? = null
+    val unmatchedIngredientRowIds: Set<Int> = emptySet()
 ) {
     val knownSpirits: List<Ingredient>
         get() = knownIngredients.filter { it.category == IngredientCategory.SPIRITS }
@@ -64,6 +72,9 @@ class RecipeEditorViewModel(
 ) : ViewModel() {
 
     private var nextRowId = 100
+    private var initialBaseSpirit: String? = null
+    private var didSave = false
+    private val sessionCreatedPhotoFiles = mutableListOf<Pair<Context, String>>()
 
     private val formState = MutableStateFlow(
         RecipeEditorUiState(
@@ -85,7 +96,11 @@ class RecipeEditorViewModel(
         }.toSet()
 
         val trimmedBaseSpirit = form.baseSpirit.trim()
+        val matchesInitialBaseSpirit = cocktailId != null &&
+            initialBaseSpirit != null &&
+            trimmedBaseSpirit.equals(initialBaseSpirit, ignoreCase = true)
         val baseSpiritMatched = trimmedBaseSpirit.isEmpty() ||
+            matchesInitialBaseSpirit ||
             knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]?.category == IngredientCategory.SPIRITS
 
         form.copy(
@@ -127,6 +142,11 @@ class RecipeEditorViewModel(
                         EditableStepRow(rowId = nextRowId++, text = step)
                     }.ifEmpty { listOf(EditableStepRow(rowId = nextRowId++)) }
 
+                    initialBaseSpirit = existing.baseSpirit.trim()
+                    val activeImageUri = existing.imageUri
+                        ?.takeUnless { CocktailPhotoStorage.isBundledAssetUri(it) }
+                    val activeAttribution = if (activeImageUri != null) existing.imageAttribution else null
+
                     formState.update {
                         it.copy(
                             isEditMode = true,
@@ -138,6 +158,8 @@ class RecipeEditorViewModel(
                             category = existing.category,
                             glassware = existing.glassware,
                             iconColor = existing.iconColor,
+                            imageUri = activeImageUri,
+                            imageAttribution = activeAttribution,
                             isFavorite = existing.isFavorite,
                             isCustom = existing.isCustom,
                             ingredients = ingredientRows,
@@ -207,6 +229,54 @@ class RecipeEditorViewModel(
 
     fun onIconColorChange(iconColor: DrinkColor?) {
         formState.update { it.copy(iconColor = iconColor) }
+    }
+
+    fun onPhotoPicked(context: Context, sourceUri: Uri) {
+        val appContext = context.applicationContext
+        formState.update { it.copy(isProcessingPhoto = true, photoError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                CocktailPhotoStorage.saveUserPhotoFromUri(appContext, sourceUri)
+            }
+            result.onSuccess { savedUri ->
+                sessionCreatedPhotoFiles.add(appContext to savedUri)
+                formState.update {
+                    it.copy(
+                        imageUri = savedUri,
+                        imageAttribution = null,
+                        isProcessingPhoto = false,
+                        photoError = null
+                    )
+                }
+            }.onFailure { error ->
+                formState.update {
+                    it.copy(
+                        isProcessingPhoto = false,
+                        photoError = error.message ?: "Could not load selected photo."
+                    )
+                }
+            }
+        }
+    }
+
+    fun onRemovePhoto() {
+        formState.update {
+            it.copy(
+                imageUri = null,
+                imageAttribution = null,
+                photoError = null
+            )
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (!didSave) {
+            sessionCreatedPhotoFiles.forEach { (ctx, uri) ->
+                CocktailPhotoStorage.deleteUserPhotoIfOwned(ctx, uri)
+            }
+        }
+        sessionCreatedPhotoFiles.clear()
     }
 
     fun addIngredientRow() {
@@ -343,8 +413,7 @@ class RecipeEditorViewModel(
     fun addStepRow() {
         formState.update {
             it.copy(
-                steps = it.steps + EditableStepRow(rowId = nextRowId++),
-                instructionsError = null
+                steps = it.steps + EditableStepRow(rowId = nextRowId++)
             )
         }
     }
@@ -359,7 +428,6 @@ class RecipeEditorViewModel(
     fun updateStepText(rowId: Int, text: String) {
         formState.update { state ->
             state.copy(
-                instructionsError = null,
                 steps = state.steps.map { row ->
                     if (row.rowId == rowId) row.copy(text = text) else row
                 }
@@ -394,6 +462,9 @@ class RecipeEditorViewModel(
         val nameErr = if (trimmedName.isEmpty()) "Please enter a cocktail name" else null
 
         val trimmedBaseSpirit = current.baseSpirit.trim()
+        val matchesInitialBaseSpirit = cocktailId != null &&
+            initialBaseSpirit != null &&
+            trimmedBaseSpirit.equals(initialBaseSpirit, ignoreCase = true)
         val matchedBaseSpirit = if (trimmedBaseSpirit.isNotEmpty()) {
             knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]
         } else {
@@ -401,6 +472,7 @@ class RecipeEditorViewModel(
         }
         val baseSpiritErr = when {
             trimmedBaseSpirit.isEmpty() -> null
+            matchesInitialBaseSpirit -> null
             matchedBaseSpirit == null ->
                 "Select an existing spirit or create \"$trimmedBaseSpirit\" first"
             matchedBaseSpirit.category != IngredientCategory.SPIRITS ->
@@ -420,16 +492,13 @@ class RecipeEditorViewModel(
             else -> null
         }
 
-        val stepErr = if (validSteps.isEmpty()) "Add at least one preparation step" else null
-
-        if (nameErr != null || baseSpiritErr != null || ingErr != null || stepErr != null) {
+        if (nameErr != null || baseSpiritErr != null || ingErr != null) {
             formState.update {
                 it.copy(
                     nameError = nameErr,
                     baseSpiritError = baseSpiritErr,
                     ingredientsError = ingErr,
-                    unmatchedIngredientRowIds = unmatchedRowIds,
-                    instructionsError = stepErr
+                    unmatchedIngredientRowIds = unmatchedRowIds
                 )
             }
             return
@@ -445,11 +514,15 @@ class RecipeEditorViewModel(
             )
         }
 
-        val inferredSpirit = matchedBaseSpirit?.name ?: (
-            resolvedIngredients.firstOrNull { it.ingredientCategory == IngredientCategory.SPIRITS }?.ingredientName
-                ?: "Mixed"
-            )
+        val inferredSpirit = when {
+            matchedBaseSpirit != null -> matchedBaseSpirit.name
+            matchesInitialBaseSpirit && trimmedBaseSpirit.isNotEmpty() -> trimmedBaseSpirit
+            else -> resolvedIngredients
+                .firstOrNull { it.ingredientCategory == IngredientCategory.SPIRITS }
+                ?.ingredientName ?: "Mixed"
+        }
 
+        val finalImageUri = current.imageUri?.trim()?.takeIf { it.isNotEmpty() }
         val draft = CocktailDraft(
             id = cocktailId,
             name = trimmedName,
@@ -458,6 +531,8 @@ class RecipeEditorViewModel(
             baseSpirit = inferredSpirit,
             glassware = current.glassware,
             iconColor = current.iconColor,
+            imageUri = finalImageUri,
+            imageAttribution = if (finalImageUri != null) current.imageAttribution else null,
             garnish = current.garnish.trim(),
             instructions = validSteps,
             ingredients = resolvedIngredients,
@@ -468,6 +543,13 @@ class RecipeEditorViewModel(
         formState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
             val savedId = repository.saveCocktail(draft)
+            didSave = true
+            sessionCreatedPhotoFiles.forEach { (ctx, uri) ->
+                if (uri != finalImageUri) {
+                    CocktailPhotoStorage.deleteUserPhotoIfOwned(ctx, uri)
+                }
+            }
+            sessionCreatedPhotoFiles.clear()
             formState.update { it.copy(isSaving = false) }
             onSaved(savedId)
         }

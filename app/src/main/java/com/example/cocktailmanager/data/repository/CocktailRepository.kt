@@ -4,6 +4,8 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.room.withTransaction
 import com.example.cocktailmanager.data.local.CocktailDatabase
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
+import com.example.cocktailmanager.data.local.RecipeTextSanitizer
 import com.example.cocktailmanager.data.local.SeedData
 import com.example.cocktailmanager.data.local.entity.BarShelfEntity
 import com.example.cocktailmanager.data.local.entity.BarShelfIngredientCrossRef
@@ -27,11 +29,15 @@ import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 sealed interface IngredientOperationResult {
     data object Success : IngredientOperationResult
@@ -85,18 +91,87 @@ interface CocktailRepository {
     suspend fun exportFullBackup(): CocktailBackupPayload
     suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview
     suspend fun importBackup(payload: CocktailBackupPayload, mode: ImportMode): ImportResult
+    fun observeStarterLibraryImported(): Flow<Boolean>
+    suspend fun importStarterLibrary(): StarterImportResult
+    suspend fun resolveInitialStartup(): Boolean
+    suspend fun completeInitialSetup(preloadStarterData: Boolean)
     suspend fun seedIfEmpty()
+}
+
+data class StarterImportResult(
+    val addedRecipes: Int,
+    val skippedExistingRecipes: Int,
+    val addedIngredients: Int
+)
+
+enum class StartupMode(val prefValue: String) {
+    PRELOADED("preloaded"),
+    FRESH("fresh");
+
+    companion object {
+        fun fromPrefValue(raw: String?): StartupMode? =
+            entries.firstOrNull { it.prefValue == raw }
+    }
+}
+
+internal sealed interface StartupResolution {
+    data object NeedsChoice : StartupResolution
+    data class Ready(
+        val persistMode: StartupMode? = null,
+        val applySeedUpdatesFromVersion: Int? = null
+    ) : StartupResolution
+}
+
+internal fun decideStartupResolution(
+    savedMode: StartupMode?,
+    savedSeedVersion: Int?,
+    existingCocktailCount: Int,
+    existingIngredientCount: Int,
+    currentSeedVersion: Int = SeedData.CURRENT_SEED_VERSION
+): StartupResolution {
+    return when (savedMode) {
+        StartupMode.FRESH -> StartupResolution.Ready()
+        StartupMode.PRELOADED -> {
+            val applied = savedSeedVersion ?: 1
+            val updateFrom = applied.takeIf { it < currentSeedVersion }
+            StartupResolution.Ready(applySeedUpdatesFromVersion = updateFrom)
+        }
+        null -> {
+            val isExistingUser = savedSeedVersion != null ||
+                existingCocktailCount > 0 ||
+                existingIngredientCount > 0
+            if (isExistingUser) {
+                val applied = savedSeedVersion ?: 1
+                val updateFrom = applied.takeIf { it < currentSeedVersion }
+                StartupResolution.Ready(
+                    persistMode = StartupMode.PRELOADED,
+                    applySeedUpdatesFromVersion = updateFrom
+                )
+            } else {
+                StartupResolution.NeedsChoice
+            }
+        }
+    }
 }
 
 class RoomCocktailRepository(
     private val database: CocktailDatabase,
-    private val preferences: SharedPreferences? = null
+    private val preferences: SharedPreferences? = null,
+    private val onDeleteLocalPhoto: ((String) -> Unit)? = null,
+    private val onEncodeLocalPhoto: ((String) -> String?)? = null,
+    private val onDecodeLocalPhoto: ((String) -> String?)? = null
 ) : CocktailRepository {
 
     private val cocktailDao = database.cocktailDao()
     private val ingredientDao = database.ingredientDao()
     private val barShelfDao = database.barShelfDao()
     private val seedMutex = Mutex()
+    private val starterLibraryImportedFlow = MutableStateFlow(
+        StartupMode.fromPrefValue(preferences?.getString(KEY_STARTUP_MODE, null)) == StartupMode.PRELOADED
+    )
+
+    override fun observeStarterLibraryImported(): Flow<Boolean> =
+        starterLibraryImportedFlow.asStateFlow()
 
     override fun observeBarShelves(): Flow<List<BarShelf>> =
         barShelfDao.observeAllShelvesWithCount().map { list -> list.map { it.toDomain() } }
@@ -450,17 +525,43 @@ class RoomCocktailRepository(
     }
 
     override suspend fun saveCocktail(draft: CocktailDraft): Long {
-        return database.withTransaction {
-            saveCocktailInTransaction(draft)
+        var orphanedPhotoUri: String? = null
+        val savedId = database.withTransaction {
+            val previousPhotoUri = draft.id
+                ?.takeIf { it > 0L }
+                ?.let { cocktailDao.getCocktailEntityById(it)?.imageUri }
+            val newPhotoUri = draft.imageUri?.trim()?.takeIf { it.isNotEmpty() }
+            val id = saveCocktailInTransaction(draft)
+            if (
+                previousPhotoUri != null &&
+                previousPhotoUri != newPhotoUri &&
+                cocktailDao.countCocktailsWithImageUri(previousPhotoUri) == 0
+            ) {
+                orphanedPhotoUri = previousPhotoUri
+            }
+            id
         }
+        orphanedPhotoUri?.let { onDeleteLocalPhoto?.invoke(it) }
+        return savedId
     }
 
     override suspend fun deleteCocktail(cocktailId: Long) {
-        cocktailDao.deleteCocktailById(cocktailId)
+        var orphanedPhotoUri: String? = null
+        database.withTransaction {
+            val existingPhotoUri = cocktailDao.getCocktailEntityById(cocktailId)?.imageUri
+            cocktailDao.deleteCocktailById(cocktailId)
+            if (
+                existingPhotoUri != null &&
+                cocktailDao.countCocktailsWithImageUri(existingPhotoUri) == 0
+            ) {
+                orphanedPhotoUri = existingPhotoUri
+            }
+        }
+        orphanedPhotoUri?.let { onDeleteLocalPhoto?.invoke(it) }
     }
 
     override suspend fun exportFullBackup(): CocktailBackupPayload {
-        return database.withTransaction {
+        val snapshot = database.withTransaction {
             ensureActiveShelfIdInTransaction()
             val activeOnHandIds = barShelfDao.getActiveShelfIngredientIds().toHashSet()
             val cocktails = cocktailDao.getAllCocktailsWithIngredients()
@@ -481,15 +582,27 @@ class RoomCocktailRepository(
                     onHandIngredients = onHandNames
                 )
             }
-            CocktailBackupPayload(
-                schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
-                type = BackupPayloadType.BACKUP,
-                exportedAt = System.currentTimeMillis(),
-                recipes = cocktails.map { it.toExportItem(includeFavorite = true) },
-                barIngredients = ingredients.map { it.toExportItem() },
-                barShelves = shelves
-            )
+            Triple(cocktails, ingredients, shelves)
         }
+
+        val (cocktails, ingredients, shelves) = snapshot
+        val exportedRecipes = withContext(Dispatchers.IO) {
+            cocktails.map {
+                it.toExportItem(
+                    includeFavorite = true,
+                    encodeLocalPhoto = onEncodeLocalPhoto
+                )
+            }
+        }
+
+        return CocktailBackupPayload(
+            schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
+            type = BackupPayloadType.BACKUP,
+            exportedAt = System.currentTimeMillis(),
+            recipes = exportedRecipes,
+            barIngredients = ingredients.map { it.toExportItem() },
+            barShelves = shelves
+        )
     }
 
     override suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview {
@@ -517,7 +630,8 @@ class RoomCocktailRepository(
             matchingRecipeCount = matchingCount,
             totalInventoryCount = payload.barIngredients.size,
             onHandInventoryCount = onHandCount,
-            shelfCount = payload.barShelves.size
+            shelfCount = payload.barShelves.size,
+            customPhotoCount = payload.recipes.count { it.embeddedPhotoBase64 != null }
         )
     }
 
@@ -525,68 +639,97 @@ class RoomCocktailRepository(
         payload: CocktailBackupPayload,
         mode: ImportMode
     ): ImportResult {
-        return database.withTransaction {
-            var addedRecipes = 0
-            var updatedRecipes = 0
-            var totalInventoryRestored = 0
-            var onHandRestored = 0
-            var shelvesRestored = 0
-            var singleImportedId: Long? = null
-
-            val isFullBackup = payload.type == BackupPayloadType.BACKUP
-
-            when (mode) {
-                ImportMode.REPLACE_ALL -> {
-                    require(
-                        payload.recipes.isNotEmpty() ||
-                            payload.barIngredients.isNotEmpty() ||
-                            payload.barShelves.isNotEmpty()
-                    ) {
-                        "Cannot replace data with an empty backup"
+        val newlyCreatedPhotoUris = mutableListOf<String>()
+        val materializedPhotosByIndex = mutableMapOf<Int, String>()
+        if (onDecodeLocalPhoto != null) {
+            withContext(Dispatchers.IO) {
+                payload.recipes.forEachIndexed { index, recipe ->
+                    val encoded = recipe.embeddedPhotoBase64 ?: return@forEachIndexed
+                    val savedUri = onDecodeLocalPhoto.invoke(encoded)
+                    if (savedUri != null) {
+                        materializedPhotosByIndex[index] = savedUri
+                        newlyCreatedPhotoUris.add(savedUri)
                     }
-                    val oldShelfIds = barShelfDao.getAllShelves().map { it.id }
-                    cocktailDao.deleteAllCocktails()
-                    barShelfDao.deleteAllShelves()
-                    ingredientDao.deleteAllIngredients()
-                    if (preferences != null) {
-                        oldShelfIds.forEach { ShoppingPreferences.clearShelf(preferences, it) }
-                    }
+                }
+            }
+        }
 
-                    val ingredientIdByNormalized = mutableMapOf<String, Long>()
-                    val legacyOnHandIds = mutableListOf<Long>()
+        val photosToDeleteAfterCommit = mutableSetOf<String>()
 
-                    val seenIngredients = mutableSetOf<String>()
-                    payload.barIngredients.forEach { item ->
-                        val cleaned = item.name.trim()
-                        if (cleaned.isEmpty()) return@forEach
-                        val normalized = normalizeIngredientName(cleaned)
-                        if (!seenIngredients.add(normalized)) return@forEach
-                        val id = ingredientDao.insertIngredient(
-                            IngredientEntity(
-                                name = cleaned,
-                                normalizedName = normalized,
-                                category = item.category,
-                                isOnHand = false
-                            )
-                        )
-                        if (id != -1L) {
-                            ingredientIdByNormalized[normalized] = id
-                            if (item.isOnHand) legacyOnHandIds.add(id)
+        val result = try {
+            database.withTransaction {
+                var addedRecipes = 0
+                var updatedRecipes = 0
+                var totalInventoryRestored = 0
+                var onHandRestored = 0
+                var shelvesRestored = 0
+                var singleImportedId: Long? = null
+
+                val isFullBackup = payload.type == BackupPayloadType.BACKUP
+
+                when (mode) {
+                    ImportMode.REPLACE_ALL -> {
+                        require(
+                            payload.recipes.isNotEmpty() ||
+                                payload.barIngredients.isNotEmpty() ||
+                                payload.barShelves.isNotEmpty()
+                        ) {
+                            "Cannot replace data with an empty backup"
                         }
-                        totalInventoryRestored++
-                    }
+                        val oldShelfIds = barShelfDao.getAllShelves().map { it.id }
+                        val previousPhotoUris = cocktailDao.getAllCocktailEntities()
+                            .mapNotNull { it.imageUri }
+                            .distinct()
+                        cocktailDao.deleteAllCocktails()
+                        barShelfDao.deleteAllShelves()
+                        ingredientDao.deleteAllIngredients()
+                        if (preferences != null) {
+                            oldShelfIds.forEach { ShoppingPreferences.clearShelf(preferences, it) }
+                        }
+                        photosToDeleteAfterCommit.addAll(previousPhotoUris)
 
-                    payload.recipes.forEach { recipe ->
-                        val savedId = saveCocktailInTransaction(
-                            recipe.toDraft(
-                                existingId = null,
-                                isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
-                                isCustomOverride = if (isFullBackup) recipe.isCustom else true
+                        val ingredientIdByNormalized = mutableMapOf<String, Long>()
+                        val legacyOnHandIds = mutableListOf<Long>()
+
+                        val seenIngredients = mutableSetOf<String>()
+                        payload.barIngredients.forEach { item ->
+                            val cleaned = item.name.trim()
+                            if (cleaned.isEmpty()) return@forEach
+                            val normalized = normalizeIngredientName(cleaned)
+                            if (!seenIngredients.add(normalized)) return@forEach
+                            val id = ingredientDao.insertIngredient(
+                                IngredientEntity(
+                                    name = cleaned,
+                                    normalizedName = normalized,
+                                    category = item.category,
+                                    isOnHand = false
+                                )
                             )
-                        )
-                        addedRecipes++
-                        if (payload.recipes.size == 1) singleImportedId = savedId
-                    }
+                            if (id != -1L) {
+                                ingredientIdByNormalized[normalized] = id
+                                if (item.isOnHand) legacyOnHandIds.add(id)
+                            }
+                            totalInventoryRestored++
+                        }
+
+                        payload.recipes.forEachIndexed { index, recipe ->
+                            val materializedUri = materializedPhotosByIndex[index]
+                            val savedId = saveCocktailInTransaction(
+                                recipe.toDraft(
+                                    existingId = null,
+                                    isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
+                                    isCustomOverride = if (isFullBackup) recipe.isCustom else true,
+                                    imageUriOverride = materializedUri ?: recipe.imageUri,
+                                    imageAttributionOverride = if (materializedUri != null) {
+                                        null
+                                    } else {
+                                        recipe.imageAttribution
+                                    }
+                                )
+                            )
+                            addedRecipes++
+                            if (payload.recipes.size == 1) singleImportedId = savedId
+                        }
 
                     // Ensure map has any ingredients created via recipes
                     ingredientDao.getAllIngredients().forEach {
@@ -715,26 +858,46 @@ class RoomCocktailRepository(
                         .associate { it.cocktail.name.trim().lowercase() to it.cocktail }
                         .toMutableMap()
 
-                    payload.recipes.forEach { recipe ->
+                    payload.recipes.forEachIndexed { index, recipe ->
                         val key = recipe.name.trim().lowercase()
-                        if (key.isEmpty()) return@forEach
+                        if (key.isEmpty()) return@forEachIndexed
                         val existing = existingByName[key]
+                        val materializedUri = materializedPhotosByIndex[index]
+                        val incomingPhotoUri = materializedUri ?: recipe.imageUri
+                        val incomingAttribution = if (materializedUri != null) {
+                            null
+                        } else {
+                            recipe.imageAttribution
+                        }
                         val savedId = if (existing != null) {
+                            val resolvedImageUri = incomingPhotoUri ?: existing.imageUri
+                            val resolvedAttribution = if (incomingPhotoUri != null) {
+                                incomingAttribution
+                            } else {
+                                existing.imageAttribution
+                            }
+                            if (existing.imageUri != null && existing.imageUri != resolvedImageUri) {
+                                photosToDeleteAfterCommit.add(existing.imageUri)
+                            }
                             val draft = recipe.toDraft(
                                 existingId = existing.id,
                                 isFavoriteOverride = if (isFullBackup) recipe.isFavorite else existing.isFavorite,
-                                isCustomOverride = if (isFullBackup) recipe.isCustom else existing.isCustom
+                                isCustomOverride = if (isFullBackup) recipe.isCustom else existing.isCustom,
+                                imageUriOverride = resolvedImageUri,
+                                imageAttributionOverride = resolvedAttribution
                             )
                             updatedRecipes++
-                            saveCocktailInTransaction(draft)
+                            saveCocktailInTransaction(draft, ingredientIdByNormalized)
                         } else {
                             val draft = recipe.toDraft(
                                 existingId = null,
                                 isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
-                                isCustomOverride = if (isFullBackup) recipe.isCustom else true
+                                isCustomOverride = if (isFullBackup) recipe.isCustom else true,
+                                imageUriOverride = incomingPhotoUri,
+                                imageAttributionOverride = incomingAttribution
                             )
                             addedRecipes++
-                            saveCocktailInTransaction(draft).also { newId ->
+                            saveCocktailInTransaction(draft, ingredientIdByNormalized).also { newId ->
                                 existingByName[key] = CocktailEntity(
                                     id = newId,
                                     name = draft.name,
@@ -743,6 +906,8 @@ class RoomCocktailRepository(
                                     baseSpirit = draft.baseSpirit,
                                     glassware = draft.glassware,
                                     iconColor = draft.iconColor,
+                                    imageUri = draft.imageUri,
+                                    imageAttribution = draft.imageAttribution,
                                     garnish = draft.garnish,
                                     instructions = draft.instructions,
                                     isFavorite = draft.isFavorite,
@@ -839,17 +1004,24 @@ class RoomCocktailRepository(
                         .map { it.trim().lowercase() }
                         .toMutableSet()
 
-                    payload.recipes.forEach { recipe ->
+                    payload.recipes.forEachIndexed { index, recipe ->
                         val baseName = recipe.name.trim()
-                        if (baseName.isEmpty()) return@forEach
+                        if (baseName.isEmpty()) return@forEachIndexed
                         val uniqueName = generateUniqueName(baseName, existingNames)
                         existingNames.add(uniqueName.lowercase())
+                        val materializedUri = materializedPhotosByIndex[index]
                         val savedId = saveCocktailInTransaction(
                             recipe.toDraft(
                                 existingId = null,
                                 overrideName = uniqueName,
                                 isFavoriteOverride = if (isFullBackup) recipe.isFavorite else false,
-                                isCustomOverride = true
+                                isCustomOverride = true,
+                                imageUriOverride = materializedUri ?: recipe.imageUri,
+                                imageAttributionOverride = if (materializedUri != null) {
+                                    null
+                                } else {
+                                    recipe.imageAttribution
+                                }
                             )
                         )
                         addedRecipes++
@@ -857,6 +1029,19 @@ class RoomCocktailRepository(
                     }
                 }
             }
+
+            if (preferences != null && !preferences.contains(KEY_STARTUP_MODE)) {
+                preferences.edit {
+                    putString(KEY_STARTUP_MODE, StartupMode.FRESH.prefValue)
+                }
+            }
+
+            // Filter out any replaced photo URIs that are still referenced by another recipe
+            val unreferencedOldPhotos = photosToDeleteAfterCommit.filter { uri ->
+                cocktailDao.countCocktailsWithImageUri(uri) == 0
+            }
+            photosToDeleteAfterCommit.clear()
+            photosToDeleteAfterCommit.addAll(unreferencedOldPhotos)
 
             ImportResult(
                 addedRecipes = addedRecipes,
@@ -866,7 +1051,23 @@ class RoomCocktailRepository(
                 shelvesRestored = shelvesRestored,
                 singleImportedCocktailId = singleImportedId
             )
+            }
+        } catch (t: Throwable) {
+            if (newlyCreatedPhotoUris.isNotEmpty() && onDeleteLocalPhoto != null) {
+                withContext(Dispatchers.IO) {
+                    newlyCreatedPhotoUris.forEach { onDeleteLocalPhoto.invoke(it) }
+                }
+            }
+            throw t
         }
+
+        if (photosToDeleteAfterCommit.isNotEmpty() && onDeleteLocalPhoto != null) {
+            withContext(Dispatchers.IO) {
+                photosToDeleteAfterCommit.forEach { onDeleteLocalPhoto.invoke(it) }
+            }
+        }
+
+        return result
     }
 
     private fun generateUniqueName(baseName: String, existingLowerNames: Set<String>): String {
@@ -883,6 +1084,195 @@ class RoomCocktailRepository(
         }
     }
 
+    override suspend fun resolveInitialStartup(): Boolean {
+        return seedMutex.withLock {
+            database.withTransaction {
+                ensureActiveShelfIdInTransaction()
+            }
+
+            val savedMode = StartupMode.fromPrefValue(
+                preferences?.getString(KEY_STARTUP_MODE, null)
+            )
+            val savedSeedVersion = if (preferences != null && preferences.contains(KEY_SEED_VERSION)) {
+                preferences.getInt(KEY_SEED_VERSION, 1)
+            } else {
+                null
+            }
+
+            val existingCocktailCount = if (savedMode == null && savedSeedVersion == null) {
+                cocktailDao.countCocktails()
+            } else {
+                0
+            }
+            val existingIngredientCount = if (
+                savedMode == null && savedSeedVersion == null && existingCocktailCount == 0
+            ) {
+                ingredientDao.countIngredients()
+            } else {
+                0
+            }
+
+            when (
+                val resolution = decideStartupResolution(
+                    savedMode = savedMode,
+                    savedSeedVersion = savedSeedVersion,
+                    existingCocktailCount = existingCocktailCount,
+                    existingIngredientCount = existingIngredientCount
+                )
+            ) {
+                StartupResolution.NeedsChoice -> true
+                is StartupResolution.Ready -> {
+                    val updateFrom = resolution.applySeedUpdatesFromVersion
+                    if (updateFrom != null) {
+                        applyIncrementalSeedUpdates(updateFrom)
+                    }
+                    if (resolution.persistMode != null || updateFrom != null) {
+                        preferences?.edit {
+                            resolution.persistMode?.let {
+                                putString(KEY_STARTUP_MODE, it.prefValue)
+                            }
+                            if (updateFrom != null) {
+                                putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
+                            }
+                        }
+                    }
+                    val resolvedMode = resolution.persistMode ?: savedMode
+                    starterLibraryImportedFlow.value = resolvedMode == StartupMode.PRELOADED
+                    false
+                }
+            }
+        }
+    }
+
+    override suspend fun importStarterLibrary(): StarterImportResult {
+        return seedMutex.withLock {
+            val result = database.withTransaction {
+                ensureActiveShelfIdInTransaction()
+                val existingByName = cocktailDao.getAllCocktailEntities()
+                    .associateBy { it.name.trim().lowercase() }
+                    .toMutableMap()
+                val ingredientIdCache = ingredientDao.getAllIngredients()
+                    .associate { it.normalizedName to it.id }
+                    .toMutableMap()
+                val ingredientCountBefore = ingredientIdCache.size
+
+                var addedRecipes = 0
+                var skippedExistingRecipes = 0
+
+                SeedData.initialRecipes.forEach { draft ->
+                    val normalizedName = draft.name.trim().lowercase()
+                    val existing = existingByName[normalizedName]
+                    if (existing == null) {
+                        saveCocktailInTransaction(draft, ingredientIdCache)
+                        existingByName[normalizedName] = CocktailEntity(
+                            name = draft.name,
+                            description = draft.description,
+                            category = draft.category,
+                            baseSpirit = draft.baseSpirit,
+                            glassware = draft.glassware,
+                            imageUri = draft.imageUri,
+                            imageAttribution = draft.imageAttribution,
+                            garnish = draft.garnish,
+                            instructions = draft.instructions
+                        )
+                        addedRecipes++
+                    } else {
+                        skippedExistingRecipes++
+                        val clearBundledPhoto = CocktailPhotoStorage.isBundledAssetUri(existing.imageUri)
+                        val cleanedDescription = if (existing.isCustom) {
+                            existing.description
+                        } else {
+                            RecipeTextSanitizer.sanitize(existing.description)
+                        }
+                        val cleanedInstructions = if (existing.isCustom) {
+                            existing.instructions
+                        } else {
+                            existing.instructions
+                                .map(RecipeTextSanitizer::sanitize)
+                                .filter { it.isNotEmpty() }
+                        }
+                        if (clearBundledPhoto ||
+                            cleanedDescription != existing.description ||
+                            cleanedInstructions != existing.instructions
+                        ) {
+                            cocktailDao.updateCocktail(
+                                existing.copy(
+                                    description = cleanedDescription,
+                                    instructions = cleanedInstructions,
+                                    imageUri = if (clearBundledPhoto) null else existing.imageUri,
+                                    imageAttribution = if (clearBundledPhoto) null else existing.imageAttribution
+                                )
+                            )
+                        }
+                        draft.ingredients.forEach { item ->
+                            val cleanedName = item.ingredientName.trim()
+                            if (cleanedName.isNotEmpty()) {
+                                getOrInsertIngredient(
+                                    name = cleanedName,
+                                    category = item.ingredientCategory,
+                                    ingredientIdCache = ingredientIdCache
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val addedIngredients = (ingredientIdCache.size - ingredientCountBefore)
+                    .coerceAtLeast(0)
+
+                StarterImportResult(
+                    addedRecipes = addedRecipes,
+                    skippedExistingRecipes = skippedExistingRecipes,
+                    addedIngredients = addedIngredients
+                )
+            }
+
+            preferences?.edit {
+                putString(KEY_STARTUP_MODE, StartupMode.PRELOADED.prefValue)
+                putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
+            }
+            starterLibraryImportedFlow.value = true
+
+            result
+        }
+    }
+
+    override suspend fun completeInitialSetup(preloadStarterData: Boolean) {
+        seedMutex.withLock {
+            if (preloadStarterData) {
+                database.withTransaction {
+                    ensureActiveShelfIdInTransaction()
+                    val existingNames = cocktailDao.getAllCocktailNames()
+                        .map { it.trim().lowercase() }
+                        .toHashSet()
+                    val ingredientIdCache = ingredientDao.getAllIngredients()
+                        .associate { it.normalizedName to it.id }
+                        .toMutableMap()
+                    SeedData.initialRecipes.forEach { draft ->
+                        val normalizedName = draft.name.trim().lowercase()
+                        if (normalizedName !in existingNames) {
+                            saveCocktailInTransaction(draft, ingredientIdCache)
+                            existingNames.add(normalizedName)
+                        }
+                    }
+                }
+                preferences?.edit {
+                    putString(KEY_STARTUP_MODE, StartupMode.PRELOADED.prefValue)
+                    putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
+                }
+                starterLibraryImportedFlow.value = true
+            } else {
+                database.withTransaction {
+                    ensureActiveShelfIdInTransaction()
+                }
+                preferences?.edit {
+                    putString(KEY_STARTUP_MODE, StartupMode.FRESH.prefValue)
+                }
+                starterLibraryImportedFlow.value = false
+            }
+        }
+    }
+
     override suspend fun seedIfEmpty() {
         seedMutex.withLock {
             database.withTransaction {
@@ -894,31 +1284,88 @@ class RoomCocktailRepository(
                 database.withTransaction {
                     ensureActiveShelfIdInTransaction()
                     if (cocktailDao.countCocktails() > 0) return@withTransaction
+                    val ingredientIdCache = ingredientDao.getAllIngredients()
+                        .associate { it.normalizedName to it.id }
+                        .toMutableMap()
                     SeedData.initialRecipes.forEach { draft ->
-                        saveCocktailInTransaction(draft)
+                        saveCocktailInTransaction(draft, ingredientIdCache)
                     }
                 }
-                preferences?.edit { putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION) }
+                preferences?.edit {
+                    putString(KEY_STARTUP_MODE, StartupMode.PRELOADED.prefValue)
+                    putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
+                }
+                starterLibraryImportedFlow.value = true
                 return
             }
 
             val appliedVersion = preferences?.getInt(KEY_SEED_VERSION, 1)
                 ?: SeedData.CURRENT_SEED_VERSION
             if (appliedVersion < SeedData.CURRENT_SEED_VERSION) {
-                val recipesToAdd = SeedData.recipesAddedSince(appliedVersion)
-                if (recipesToAdd.isNotEmpty()) {
-                    database.withTransaction {
-                        val existingNames = cocktailDao.getAllCocktailNames()
-                            .map { it.trim().lowercase() }
-                            .toSet()
-                        recipesToAdd.forEach { draft ->
-                            if (draft.name.trim().lowercase() !in existingNames) {
-                                saveCocktailInTransaction(draft)
-                            }
-                        }
-                    }
+                applyIncrementalSeedUpdates(appliedVersion)
+                preferences?.edit {
+                    putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
                 }
-                preferences?.edit { putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION) }
+            }
+        }
+    }
+
+    private suspend fun applyIncrementalSeedUpdates(appliedVersion: Int) {
+        val recipesToAdd = SeedData.recipesAddedSince(appliedVersion)
+        if (recipesToAdd.isEmpty()) return
+        database.withTransaction {
+            val allExisting = cocktailDao.getAllCocktailEntities()
+            allExisting.forEach { entity ->
+                val clearBundledPhoto = CocktailPhotoStorage.isBundledAssetUri(entity.imageUri)
+                val cleanedDescription = if (entity.isCustom) {
+                    entity.description
+                } else {
+                    RecipeTextSanitizer.sanitize(entity.description)
+                }
+                val cleanedInstructions = if (entity.isCustom) {
+                    entity.instructions
+                } else {
+                    entity.instructions
+                        .map(RecipeTextSanitizer::sanitize)
+                        .filter { it.isNotEmpty() }
+                }
+                if (clearBundledPhoto ||
+                    cleanedDescription != entity.description ||
+                    cleanedInstructions != entity.instructions
+                ) {
+                    cocktailDao.updateCocktail(
+                        entity.copy(
+                            description = cleanedDescription,
+                            instructions = cleanedInstructions,
+                            imageUri = if (clearBundledPhoto) null else entity.imageUri,
+                            imageAttribution = if (clearBundledPhoto) null else entity.imageAttribution
+                        )
+                    )
+                }
+            }
+            val existingByName = allExisting
+                .associateBy { it.name.trim().lowercase() }
+                .toMutableMap()
+            val ingredientIdCache = ingredientDao.getAllIngredients()
+                .associate { it.normalizedName to it.id }
+                .toMutableMap()
+            recipesToAdd.forEach { draft ->
+                val normalizedName = draft.name.trim().lowercase()
+                val existing = existingByName[normalizedName]
+                if (existing == null) {
+                    saveCocktailInTransaction(draft, ingredientIdCache)
+                    existingByName[normalizedName] = CocktailEntity(
+                        name = draft.name,
+                        description = draft.description,
+                        category = draft.category,
+                        baseSpirit = draft.baseSpirit,
+                        glassware = draft.glassware,
+                        imageUri = draft.imageUri,
+                        imageAttribution = draft.imageAttribution,
+                        garnish = draft.garnish,
+                        instructions = draft.instructions
+                    )
+                }
             }
         }
     }
@@ -957,9 +1404,13 @@ class RoomCocktailRepository(
 
     companion object {
         private const val KEY_SEED_VERSION = "seed_version"
+        private const val KEY_STARTUP_MODE = "startup_mode"
     }
 
-    private suspend fun saveCocktailInTransaction(draft: CocktailDraft): Long {
+    private suspend fun saveCocktailInTransaction(
+        draft: CocktailDraft,
+        ingredientIdCache: MutableMap<String, Long>? = null
+    ): Long {
         val cleanedInstructions = draft.instructions
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -972,6 +1423,8 @@ class RoomCocktailRepository(
             baseSpirit = draft.baseSpirit.trim().ifEmpty { "Mixed" },
             glassware = draft.glassware,
             iconColor = draft.iconColor,
+            imageUri = draft.imageUri?.trim()?.takeIf { it.isNotEmpty() },
+            imageAttribution = draft.imageAttribution?.trim()?.takeIf { it.isNotEmpty() },
             garnish = draft.garnish.trim(),
             instructions = cleanedInstructions,
             isFavorite = draft.isFavorite,
@@ -994,7 +1447,8 @@ class RoomCocktailRepository(
             if (cleanedName.isEmpty()) return@forEachIndexed
             val ingredientId = getOrInsertIngredient(
                 name = cleanedName,
-                category = item.ingredientCategory
+                category = item.ingredientCategory,
+                ingredientIdCache = ingredientIdCache
             )
             if (seenIngredientIds.add(ingredientId)) {
                 crossRefs.add(
@@ -1017,11 +1471,17 @@ class RoomCocktailRepository(
 
     private suspend fun getOrInsertIngredient(
         name: String,
-        category: IngredientCategory
+        category: IngredientCategory,
+        ingredientIdCache: MutableMap<String, Long>? = null
     ): Long {
         val normalized = normalizeIngredientName(name)
+        ingredientIdCache?.get(normalized)?.let { return it }
+
         val existing = ingredientDao.findByNormalizedName(normalized)
-        if (existing != null) return existing.id
+        if (existing != null) {
+            ingredientIdCache?.put(normalized, existing.id)
+            return existing.id
+        }
 
         val insertedId = ingredientDao.insertIngredient(
             IngredientEntity(
@@ -1031,11 +1491,13 @@ class RoomCocktailRepository(
                 isOnHand = false
             )
         )
-        return if (insertedId != -1L) {
+        val resolvedId = if (insertedId != -1L) {
             insertedId
         } else {
             ingredientDao.findByNormalizedName(normalized)?.id
                 ?: error("Unable to find or insert ingredient: $name")
         }
+        ingredientIdCache?.put(normalized, resolvedId)
+        return resolvedId
     }
 }

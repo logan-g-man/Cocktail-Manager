@@ -1,5 +1,11 @@
 package com.example.cocktailmanager.ui.mybar
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +39,8 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.Search
@@ -73,14 +80,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.domain.model.CocktailSearchEngine
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import com.example.cocktailmanager.ui.components.ActiveShelfPill
@@ -246,10 +257,13 @@ fun MyBarScreen(
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                     Text(
-                                        text = if (uiState.makeableCocktailsCount > 0) {
-                                            "${uiState.makeableCocktailsCount} cocktails ready to make"
-                                        } else {
-                                            "Tap items below to stock ${uiState.activeShelfName}"
+                                        text = when {
+                                            uiState.makeableCocktailsCount > 0 ->
+                                                "${uiState.makeableCocktailsCount} cocktails ready to make"
+                                            uiState.totalCount == 0 ->
+                                                "Add ingredients below to stock ${uiState.activeShelfName}"
+                                            else ->
+                                                "Tap items below to stock ${uiState.activeShelfName}"
                                         },
                                         style = MaterialTheme.typography.bodyMedium
                                     )
@@ -326,10 +340,15 @@ fun MyBarScreen(
 
             if (uiState.groups.isEmpty()) {
                 item(key = "empty_ingredients") {
+                    val hasSearch = uiState.searchQuery.isNotBlank()
                     EmptyStateCard(
-                        icon = Icons.Rounded.SearchOff,
-                        title = "No ingredients found",
-                        subtitle = "Want to add \"${uiState.searchQuery.trim()}\" to your bar?",
+                        icon = if (hasSearch) Icons.Rounded.SearchOff else Icons.Rounded.Inventory2,
+                        title = if (hasSearch) "No ingredients found" else "No ingredients yet",
+                        subtitle = if (hasSearch) {
+                            "Want to add \"${uiState.searchQuery.trim()}\" to your bar?"
+                        } else {
+                            "Add spirits, mixers, syrups, and garnishes to start stocking ${uiState.activeShelfName}."
+                        },
                         actionLabel = "Add Ingredient",
                         onActionClick = { showAddIngredientSheet = true }
                     )
@@ -339,87 +358,20 @@ fun MyBarScreen(
                     items = uiState.groups,
                     key = { it.category.name }
                 ) { group ->
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = group.category.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (isManageMode) {
-                                        "${group.ingredients.size} items"
-                                    } else {
-                                        "${group.onHandCount}/${group.ingredients.size}"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (!isManageMode && group.onHandCount > 0) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                group.ingredients.forEach { ingredient ->
-                                    if (isManageMode) {
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { managingIngredientId = ingredient.id },
-                                            label = { Text(ingredient.name) },
-                                            trailingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Edit,
-                                                    contentDescription = "Manage ${ingredient.name}",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        )
-                                    } else {
-                                        FilterChip(
-                                            selected = ingredient.isOnHand,
-                                            onClick = {
-                                                viewModel.toggleIngredient(
-                                                    ingredientId = ingredient.id,
-                                                    currentlyOnHand = ingredient.isOnHand
-                                                )
-                                            },
-                                            label = { Text(ingredient.name) },
-                                            leadingIcon = if (ingredient.isOnHand) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        )
-                                    }
-                                }
-                            }
+                    IngredientCategorySectionCard(
+                        group = group,
+                        isManageMode = isManageMode,
+                        onToggleCollapsed = { viewModel.toggleCategoryCollapsed(group.category) },
+                        onToggleIngredient = { ingredient ->
+                            viewModel.toggleIngredient(
+                                ingredientId = ingredient.id,
+                                currentlyOnHand = ingredient.isOnHand
+                            )
+                        },
+                        onManageIngredient = { ingredient ->
+                            managingIngredientId = ingredient.id
                         }
-                    }
+                    )
                 }
             }
         }
@@ -559,6 +511,141 @@ fun MyBarScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IngredientCategorySectionCard(
+    group: IngredientCategoryGroup,
+    isManageMode: Boolean,
+    onToggleCollapsed: () -> Unit,
+    onToggleIngredient: (Ingredient) -> Unit,
+    onManageIngredient: (Ingredient) -> Unit
+) {
+    val displayedIngredients = remember(group.ingredients, isManageMode) {
+        if (isManageMode) {
+            group.ingredients.sortedBy { it.name.lowercase() }
+        } else {
+            group.ingredients
+        }
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (group.isCollapsed) 0f else 180f,
+        label = "section_chevron_${group.category.name}"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        stateDescription = if (group.isCollapsed) "Collapsed" else "Expanded"
+                    }
+                    .clickable(
+                        onClickLabel = if (group.isCollapsed) {
+                            "Expand ${group.category.displayName}"
+                        } else {
+                            "Collapse ${group.category.displayName}"
+                        },
+                        onClick = onToggleCollapsed
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = group.category.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isManageMode) {
+                            "${group.ingredients.size} items"
+                        } else {
+                            "${group.onHandCount}/${group.ingredients.size}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (!isManageMode && group.onHandCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !group.isCollapsed,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    displayedIngredients.forEach { ingredient ->
+                        if (isManageMode) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onManageIngredient(ingredient) },
+                                label = { Text(ingredient.name) },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Manage ${ingredient.name}",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        } else {
+                            FilterChip(
+                                selected = ingredient.isOnHand,
+                                onClick = { onToggleIngredient(ingredient) },
+                                label = { Text(ingredient.name) },
+                                leadingIcon = if (ingredient.isOnHand) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -801,18 +888,12 @@ private fun MergeIngredientBottomSheet(
     }
     val suggestedIds = remember(suggestedTargets) { suggestedTargets.map { it.id }.toSet() }
 
-    val candidates = remember(source, allIngredients, trimmedQuery, suggestedIds) {
-        allIngredients
-            .filter { candidate ->
-                if (source != null && candidate.id == source.id) return@filter false
-                if (trimmedQuery.isEmpty()) {
-                    true
-                } else {
-                    candidate.name.lowercase().contains(trimmedQuery) ||
-                        candidate.category.displayName.lowercase().contains(trimmedQuery)
-                }
-            }
-            .sortedWith(
+    val candidates = remember(source, allIngredients, searchQuery, suggestedIds) {
+        val eligible = allIngredients.filter { candidate ->
+            source == null || candidate.id != source.id
+        }
+        if (searchQuery.isBlank()) {
+            eligible.sortedWith(
                 compareBy<Ingredient> { candidate ->
                     when {
                         source != null && candidate.category == source.category -> 0
@@ -820,6 +901,25 @@ private fun MergeIngredientBottomSheet(
                     }
                 }.thenBy { it.name.lowercase() }
             )
+        } else {
+            eligible
+                .mapNotNull { candidate ->
+                    val score = CocktailSearchEngine.evaluateIngredient(
+                        ingredient = candidate,
+                        rawQuery = searchQuery,
+                        includeCategory = true
+                    ) ?: return@mapNotNull null
+                    candidate to score
+                }
+                .sortedWith(
+                    compareBy<Pair<Ingredient, Int>> { it.second }
+                        .thenBy { (candidate, _) ->
+                            if (source != null && candidate.category == source.category) 0 else 1
+                        }
+                        .thenBy { it.first.name.lowercase() }
+                )
+                .map { it.first }
+        }
     }
 
     ModalBottomSheet(

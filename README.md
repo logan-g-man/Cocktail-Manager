@@ -16,18 +16,20 @@ An offline-first Android app for tracking your home bar inventory, discovering c
 
 ## Features
 
-- **Curated Classic Recipe Library (Explore)**  
-  Ships with 28 classic cocktail recipes (Old Fashioned, Margarita, Negroni, Daiquiri, Manhattan, Espresso Martini, Whiskey Sour, Mojito, Paper Plane, and more), complete with search, filtering, favorites, step-by-step instructions, garnishes, and custom glassware illustrations.
-- **My Bar Inventory**  
-  Track spirits, liqueurs, juices, mixers, syrups, and bitters/garnishes you have on hand. Filter by category, search quickly, or add your own custom ingredients.
+- **Expanded Cocktail Starter Library (Explore)**  
+  Ships offline with 684 classic and modern cocktail recipes and 270 bar ingredients sourced from [Bar Assistant Public Data](https://github.com/bar-assistant/data) (MIT License), complete with search, spirit filters, favorites, step-by-step instructions, garnishes, and custom Material 3 glassware illustrations.
+- **Custom Cocktail Photos & Display Preferences**  
+  Attach or replace photos on custom and preloaded recipes using Android's permissionless Photo Picker (stored privately as optimized WebP files), with a Display Preferences toggle to show custom photos everywhere, only on recipe details, or clean Material glassware icons everywhere.
+- **My Bar Inventory & Multiple Bar Shelves**  
+  Track spirits, liqueurs, juices, mixers, syrups, and bitters/garnishes you have on hand across one or more custom bar shelves. Filter by category, search quickly, or add your own custom ingredients.
 - **Can Make Matcher**  
   Instantly see which cocktails you can make right now with your stocked bar, plus "Almost There" recipes missing just 1 or 2 ingredients.
 - **Smart Shopping List (Shop)**  
   Select cocktails you want to make and automatically generate a grouped shopping list of only the missing ingredients—then check off bought bottles and move them directly into **My Bar**.
 - **Custom Recipe Editor**  
-  Create original recipes or customize built-in ones with custom ingredients, measurements, optional garnishes, glassware styles, and drink colors.
+  Create original recipes or customize built-in ones with custom ingredients, measurements, optional garnishes, custom cocktail photos, glassware styles, and drink colors.
 - **Offline Backup & Recipe Sharing**  
-  Export or import a full JSON backup of your recipes and bar inventory via Android's document picker, or share individual recipes as formatted text or a `.json` file through the Android Share Sheet (supports opening `.json` files via `ACTION_VIEW` and `ACTION_SEND`).
+  Export or import a full JSON backup of your recipes, custom photos, bar shelves, and inventory via Android's document picker, or share individual recipes (including custom photos) as formatted text or a `.json` file through the Android Share Sheet (supports opening `.json` files via `ACTION_VIEW` and `ACTION_SEND`).
 - **Light & Dark Themes**  
   Edge-to-edge Material 3 design with a warm terracotta/espresso palette and persistent light/dark mode toggle.
 
@@ -110,5 +112,11 @@ The signed output is generated at `app/build/outputs/bundle/release/app-release.
 - **Google Play Store:** [Cocktail Manager on Google Play](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
 - **Privacy Policy:** [PRIVACY_POLICY.md](PRIVACY_POLICY.md) · [Web version (GitHub Pages)](https://logan-g-man.github.io/Cocktail-Manager/privacy-policy.html)
 - **Play Store Assets & Listing Guide:** [play-store-assets/STORE_LISTING.md](play-store-assets/STORE_LISTING.md)
+
+## License & Attribution
+
+Cocktail Manager is licensed under the [MIT License](LICENSE).
+
+Starter cocktail recipes and ingredient metadata are derived from [Bar Assistant Public Data](https://github.com/bar-assistant/data) under the MIT License. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full license text and attribution details.
 
 *Intended for adults of legal drinking age. Please enjoy responsibly.*

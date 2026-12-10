@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TextSnippet
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
@@ -33,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.cocktailmanager.data.local.SeedData
 import com.example.cocktailmanager.data.transfer.ImportMode
 import com.example.cocktailmanager.data.transfer.ImportPreview
 
@@ -40,10 +44,12 @@ import com.example.cocktailmanager.data.transfer.ImportPreview
 @Composable
 fun BackupAndImportBottomSheet(
     isBusy: Boolean,
+    showImportStarterLibrary: Boolean = true,
     onDismiss: () -> Unit,
     onSaveBackupToFile: () -> Unit,
     onShareBackupFile: () -> Unit,
-    onImportFromFile: () -> Unit
+    onImportFromFile: () -> Unit,
+    onImportStarterLibrary: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -54,6 +60,7 @@ fun BackupAndImportBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -64,7 +71,7 @@ fun BackupAndImportBottomSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Backups include all recipes, favorites, bar shelves, and ingredient inventory.",
+                text = "Backups include all recipes, custom photos, favorites, bar shelves, and ingredient inventory.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -104,6 +111,19 @@ fun BackupAndImportBottomSheet(
                 }
             )
 
+            if (showImportStarterLibrary) {
+                TransferActionCard(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Import Starter Library",
+                    subtitle = "Add ${SeedData.starterRecipeCount} classic recipes and ${SeedData.starterIngredientCount} common bar ingredients",
+                    enabled = !isBusy,
+                    onClick = {
+                        onDismiss()
+                        onImportStarterLibrary()
+                    }
+                )
+            }
+
             Text(
                 text = "Tip: You can also tap a received .json recipe or backup file directly to open it in Cocktail Manager.",
                 style = MaterialTheme.typography.bodySmall,
@@ -114,13 +134,49 @@ fun BackupAndImportBottomSheet(
     }
 }
 
+@Composable
+fun ImportStarterLibraryDialog(
+    isBusy: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    starterRecipeCount: Int = SeedData.starterRecipeCount,
+    starterIngredientCount: Int = SeedData.starterIngredientCount
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("Import Starter Library?") },
+        text = {
+            Text(
+                text = "This adds any missing recipes and ingredients from the starter library ($starterRecipeCount classic drinks and $starterIngredientCount common ingredients). Your existing recipes, favorites, and bar shelves won't be overwritten."
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = !isBusy
+            ) {
+                Text("Import")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isBusy
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShareRecipeBottomSheet(
     recipeName: String,
     onDismiss: () -> Unit,
     onShareAsText: () -> Unit,
-    onShareAsFile: () -> Unit
+    onShareAsFile: () -> Unit,
+    hasCustomPhoto: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -164,6 +220,17 @@ fun ShareRecipeBottomSheet(
                     onShareAsFile()
                 }
             )
+
+            Text(
+                text = if (hasCustomPhoto) {
+                    "Shared .json recipe files include ingredients, steps, and your custom cocktail photo."
+                } else {
+                    "Shared .json recipe files include ingredients, steps, and glassware style."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
     }
 }
@@ -197,8 +264,9 @@ fun ImportPreviewDialog(
                 if (isSingleRecipe && singleRecipe != null) {
                     val ingredientCount = singleRecipe.ingredients.size
                     val ingredientLabel = if (ingredientCount == 1) "ingredient" else "ingredients"
+                    val photoSuffix = if (singleRecipe.embeddedPhotoBase64 != null) " • Custom photo" else ""
                     Text(
-                        text = "${singleRecipe.category.displayName} • ${singleRecipe.glassware.displayName} • $ingredientCount $ingredientLabel",
+                        text = "${singleRecipe.category.displayName} • ${singleRecipe.glassware.displayName} • $ingredientCount $ingredientLabel$photoSuffix",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -259,6 +327,14 @@ fun ImportPreviewDialog(
                             if (preview.totalInventoryCount > 0) {
                                 Text(
                                     text = "${preview.totalInventoryCount} bar inventory items (${preview.onHandInventoryCount} on hand)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (preview.customPhotoCount > 0) {
+                                val photoWord = if (preview.customPhotoCount == 1) "custom photo" else "custom photos"
+                                Text(
+                                    text = "Includes ${preview.customPhotoCount} $photoWord",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

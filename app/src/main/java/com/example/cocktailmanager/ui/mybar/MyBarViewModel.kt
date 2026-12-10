@@ -7,6 +7,7 @@ import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.CocktailMatcher
+import com.example.cocktailmanager.domain.model.CocktailSearchEngine
 import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
@@ -15,12 +16,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class IngredientCategoryGroup(
     val category: IngredientCategory,
     val ingredients: List<Ingredient>,
-    val onHandCount: Int
+    val onHandCount: Int,
+    val isCollapsed: Boolean = false
+)
+
+private data class MyBarControlsState(
+    val searchQuery: String = "",
+    val collapsedCategories: Set<IngredientCategory> = emptySet(),
+    val searchCollapsedCategories: Set<IngredientCategory> = emptySet(),
+    val statusMessage: String? = null
 )
 
 data class MyBarUiState(
@@ -28,6 +38,7 @@ data class MyBarUiState(
     val activeShelf: BarShelf? = null,
     val shelfCount: Int = 1,
     val groups: List<IngredientCategoryGroup> = emptyList(),
+    val collapsedCategories: Set<IngredientCategory> = emptySet(),
     val allIngredients: List<Ingredient> = emptyList(),
     val recipeCountByIngredientId: Map<Long, Int> = emptyMap(),
     val onHandCount: Int = 0,
@@ -44,36 +55,57 @@ class MyBarViewModel(
     private val repository: CocktailRepository
 ) : ViewModel() {
 
-    private val searchQuery = MutableStateFlow("")
-    private val statusMessage = MutableStateFlow<String?>(null)
+    private val controlsState = MutableStateFlow(MyBarControlsState())
 
     val uiState: StateFlow<MyBarUiState> = combine(
         repository.observeAllIngredients(),
         repository.observeAllCocktails(),
         repository.observeBarShelves(),
-        searchQuery,
-        statusMessage
-    ) { ingredients, cocktails, shelves, query, message ->
+        controlsState
+    ) { ingredients, cocktails, shelves, controls ->
         val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
-        val trimmed = query.trim().lowercase()
-        val filtered = if (trimmed.isEmpty()) {
-            ingredients
+        val query = controls.searchQuery
+        val hasSearchQuery = query.isNotBlank()
+        val scoredIngredients: List<Pair<Ingredient, Int>> = if (!hasSearchQuery) {
+            ingredients.map { it to 0 }
         } else {
-            ingredients.filter {
-                it.name.lowercase().contains(trimmed) ||
-                    it.category.displayName.lowercase().contains(trimmed)
+            ingredients.mapNotNull { ingredient ->
+                val score = CocktailSearchEngine.evaluateIngredient(
+                    ingredient = ingredient,
+                    rawQuery = query,
+                    includeCategory = true
+                ) ?: return@mapNotNull null
+                ingredient to score
             }
+        }
+        val activeCollapsed = if (hasSearchQuery) {
+            controls.searchCollapsedCategories
+        } else {
+            controls.collapsedCategories
         }
 
         val groups = IngredientCategory.entries.mapNotNull { category ->
-            val items = filtered.filter { it.category == category }
+            val items = scoredIngredients
+                .filter { it.first.category == category }
+                .sortedWith(
+                    if (hasSearchQuery) {
+                        compareBy<Pair<Ingredient, Int>> { it.second }
+                            .thenByDescending { it.first.isOnHand }
+                            .thenBy { it.first.name.lowercase() }
+                    } else {
+                        compareByDescending<Pair<Ingredient, Int>> { it.first.isOnHand }
+                            .thenBy { it.first.name.lowercase() }
+                    }
+                )
+                .map { it.first }
             if (items.isEmpty()) {
                 null
             } else {
                 IngredientCategoryGroup(
                     category = category,
                     ingredients = items,
-                    onHandCount = items.count { it.isOnHand }
+                    onHandCount = items.count { it.isOnHand },
+                    isCollapsed = category in activeCollapsed
                 )
             }
         }
@@ -104,12 +136,13 @@ class MyBarViewModel(
             activeShelf = activeShelf,
             shelfCount = shelves.size.coerceAtLeast(1),
             groups = groups,
+            collapsedCategories = activeCollapsed,
             allIngredients = ingredients,
             recipeCountByIngredientId = recipeIdsByIngredient.mapValues { it.value.size },
             onHandCount = ingredients.count { it.isOnHand },
             totalCount = ingredients.size,
             makeableCocktailsCount = makeableCount,
-            statusMessage = message,
+            statusMessage = controls.statusMessage,
             isLoading = false
         )
     }.stateIn(
@@ -119,7 +152,38 @@ class MyBarViewModel(
     )
 
     fun onSearchQueryChange(query: String) {
-        searchQuery.value = query
+        controlsState.update { current ->
+            val wasSearching = current.searchQuery.isNotBlank()
+            val isSearching = query.isNotBlank()
+            current.copy(
+                searchQuery = query,
+                searchCollapsedCategories = if (!isSearching && wasSearching) {
+                    emptySet()
+                } else {
+                    current.searchCollapsedCategories
+                }
+            )
+        }
+    }
+
+    fun toggleCategoryCollapsed(category: IngredientCategory) {
+        controlsState.update { current ->
+            if (current.searchQuery.isNotBlank()) {
+                val updated = if (category in current.searchCollapsedCategories) {
+                    current.searchCollapsedCategories - category
+                } else {
+                    current.searchCollapsedCategories + category
+                }
+                current.copy(searchCollapsedCategories = updated)
+            } else {
+                val updated = if (category in current.collapsedCategories) {
+                    current.collapsedCategories - category
+                } else {
+                    current.collapsedCategories + category
+                }
+                current.copy(collapsedCategories = updated)
+            }
+        }
     }
 
     fun toggleIngredient(ingredientId: Long, currentlyOnHand: Boolean) {
@@ -143,7 +207,9 @@ class MyBarViewModel(
                 category = category,
                 isOnHand = false
             )
-            statusMessage.value = "Added \"$trimmed\" to ${category.displayName}"
+            controlsState.update {
+                it.copy(statusMessage = "Added \"$trimmed\" to ${category.displayName}")
+            }
         }
     }
 
@@ -161,11 +227,12 @@ class MyBarViewModel(
                 newCategory = newCategory
             )
             if (result is IngredientOperationResult.Success) {
-                statusMessage.value = if (trimmed != ingredient.name) {
+                val message = if (trimmed != ingredient.name) {
                     "Renamed \"${ingredient.name}\" to \"$trimmed\""
                 } else {
                     "Updated \"${ingredient.name}\""
                 }
+                controlsState.update { it.copy(statusMessage = message) }
             }
             onResult(result)
         }
@@ -174,7 +241,7 @@ class MyBarViewModel(
     fun deleteIngredient(ingredient: Ingredient) {
         viewModelScope.launch {
             repository.deleteIngredient(ingredient.id)
-            statusMessage.value = "Deleted \"${ingredient.name}\""
+            controlsState.update { it.copy(statusMessage = "Deleted \"${ingredient.name}\"") }
         }
     }
 
@@ -189,14 +256,16 @@ class MyBarViewModel(
                 targetIngredientId = target.id
             )
             if (result is IngredientOperationResult.Success) {
-                statusMessage.value = "Merged \"${source.name}\" into \"${target.name}\""
+                controlsState.update {
+                    it.copy(statusMessage = "Merged \"${source.name}\" into \"${target.name}\"")
+                }
             }
             onResult(result)
         }
     }
 
     fun dismissStatusMessage() {
-        statusMessage.value = null
+        controlsState.update { it.copy(statusMessage = null) }
     }
 }
 

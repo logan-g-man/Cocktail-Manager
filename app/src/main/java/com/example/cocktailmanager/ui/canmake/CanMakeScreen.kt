@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Liquor
+import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -49,6 +50,8 @@ fun CanMakeScreen(
     onCocktailClick: (Long) -> Unit,
     onGoToMyBar: () -> Unit,
     modifier: Modifier = Modifier,
+    showPhotosInLists: Boolean = true,
+    onCreateRecipeClick: (() -> Unit)? = null,
     onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -158,7 +161,18 @@ fun CanMakeScreen(
                 }
             }
 
-            if (uiState.onHandIngredientCount == 0) {
+            if (uiState.totalCocktailCount == 0) {
+                item(key = "empty_recipes") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    EmptyStateCard(
+                        icon = Icons.Rounded.LocalBar,
+                        title = "No recipes yet",
+                        subtitle = "Add your first cocktail recipe to see what you can pour from ${uiState.activeShelfName}.",
+                        actionLabel = if (onCreateRecipeClick != null) "Add Recipe" else null,
+                        onActionClick = onCreateRecipeClick
+                    )
+                }
+            } else if (uiState.onHandIngredientCount == 0) {
                 item(key = "empty_bar") {
                     Spacer(modifier = Modifier.height(8.dp))
                     EmptyStateCard(
@@ -185,6 +199,7 @@ fun CanMakeScreen(
                         CocktailCard(
                             match = match,
                             showMatchStatus = true,
+                            showPhoto = showPhotosInLists,
                             onClick = { onCocktailClick(match.cocktail.id) },
                             onToggleFavorite = {
                                 viewModel.toggleFavorite(
@@ -223,6 +238,7 @@ fun CanMakeScreen(
                             match = match,
                             showMatchStatus = true,
                             showMissingList = true,
+                            showPhoto = showPhotosInLists,
                             onClick = { onCocktailClick(match.cocktail.id) },
                             onToggleFavorite = {
                                 viewModel.toggleFavorite(

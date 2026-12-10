@@ -30,8 +30,17 @@ interface CocktailDao {
     @Query("SELECT * FROM cocktails WHERE id = :cocktailId")
     suspend fun getCocktailById(cocktailId: Long): CocktailWithIngredientDetails?
 
+    @Query("SELECT * FROM cocktails")
+    suspend fun getAllCocktailEntities(): List<CocktailEntity>
+
+    @Query("SELECT * FROM cocktails WHERE id = :cocktailId LIMIT 1")
+    suspend fun getCocktailEntityById(cocktailId: Long): CocktailEntity?
+
     @Query("SELECT COUNT(*) FROM cocktails")
     suspend fun countCocktails(): Int
+
+    @Query("SELECT COUNT(*) FROM cocktails WHERE imageUri = :imageUri")
+    suspend fun countCocktailsWithImageUri(imageUri: String): Int
 
     @Query("SELECT name FROM cocktails")
     suspend fun getAllCocktailNames(): List<String>
@@ -44,6 +53,9 @@ interface CocktailDao {
 
     @Query("UPDATE cocktails SET baseSpirit = :baseSpirit WHERE id = :cocktailId")
     suspend fun updateBaseSpirit(cocktailId: Long, baseSpirit: String)
+
+    @Query("UPDATE cocktails SET imageUri = :imageUri, imageAttribution = :imageAttribution WHERE id = :cocktailId")
+    suspend fun updateCocktailImage(cocktailId: Long, imageUri: String?, imageAttribution: String?)
 
     @Query("UPDATE cocktails SET isFavorite = :isFavorite WHERE id = :cocktailId")
     suspend fun setFavorite(cocktailId: Long, isFavorite: Boolean)

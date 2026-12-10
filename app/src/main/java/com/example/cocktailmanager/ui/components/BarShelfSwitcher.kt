@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -360,11 +359,6 @@ fun CreateBarShelfDialog(
     val isDuplicate = trimmedName.isNotEmpty() &&
         normalizeIngredientName(trimmedName) in existingNormalizedNames
 
-    val suggestions = remember(existingNormalizedNames) {
-        listOf("Party", "Vacation", "Cabin", "Host's Bar")
-            .filter { normalizeIngredientName(it) !in existingNormalizedNames }
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -385,7 +379,6 @@ fun CreateBarShelfDialog(
                         errorMessage = null
                     },
                     label = { Text("Shelf name") },
-                    placeholder = { Text("e.g. Lake House, Sarah's Party") },
                     singleLine = true,
                     isError = errorMessage != null || isDuplicate,
                     supportingText = when {
@@ -417,23 +410,6 @@ fun CreateBarShelfDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                if (sourceShelf == null && suggestions.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        suggestions.forEach { suggestion ->
-                            AssistChip(
-                                onClick = {
-                                    name = suggestion
-                                    errorMessage = null
-                                },
-                                label = { Text(suggestion) }
-                            )
-                        }
-                    }
-                }
 
                 if (existingShelves.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

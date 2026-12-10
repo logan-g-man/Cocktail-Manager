@@ -64,6 +64,8 @@ import com.example.cocktailmanager.ui.explore.ExploreScreen
 import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarScreen
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
+import com.example.cocktailmanager.ui.settings.CocktailImageDisplayMode
+import com.example.cocktailmanager.ui.settings.DisplaySettingsBottomSheet
 import com.example.cocktailmanager.ui.shelves.BarShelvesViewModel
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import com.example.cocktailmanager.ui.shopping.ShoppingScreen
@@ -71,6 +73,7 @@ import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
 import com.example.cocktailmanager.ui.transfer.BackupAndImportBottomSheet
 import com.example.cocktailmanager.ui.transfer.BackupTransferViewModel
 import com.example.cocktailmanager.ui.transfer.ImportPreviewDialog
+import com.example.cocktailmanager.ui.transfer.ImportStarterLibraryDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,6 +125,8 @@ fun CocktailApp(
     isDarkMode: Boolean,
     onToggleDarkMode: () -> Unit,
     modifier: Modifier = Modifier,
+    imageDisplayMode: CocktailImageDisplayMode = CocktailImageDisplayMode.DEFAULT,
+    onSelectImageDisplayMode: (CocktailImageDisplayMode) -> Unit = {},
     shoppingPreferences: ShoppingPreferences? = null,
     incomingImportUri: Uri? = null,
     onConsumeIncomingImportUri: () -> Unit = {}
@@ -148,6 +153,8 @@ fun CocktailApp(
     val shelvesState by shelvesViewModel.uiState.collectAsStateWithLifecycle()
 
     var showBackupSheet by rememberSaveable { mutableStateOf(false) }
+    var showDisplaySettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showStarterImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSaveBackupJson by remember { mutableStateOf<String?>(null) }
 
     var showShelfSwitcher by rememberSaveable { mutableStateOf(false) }
@@ -198,33 +205,39 @@ fun CocktailApp(
     LaunchedEffect(incomingImportUri) {
         val uri = incomingImportUri ?: return@LaunchedEffect
         onConsumeIncomingImportUri()
-        val readResult = withContext(Dispatchers.IO) {
-            ShareFileHelper.readTextFromUri(context, uri)
+        coroutineScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                ShareFileHelper.readTextFromUri(context, uri)
+            }
+            transferViewModel.inspectIncomingJson(readResult)
         }
-        transferViewModel.inspectIncomingJson(readResult)
     }
 
     LaunchedEffect(transferState.feedback) {
         val feedback = transferState.feedback ?: return@LaunchedEffect
         transferViewModel.dismissFeedback()
-        val result = snackbarHostState.showSnackbar(
-            message = feedback.message,
-            actionLabel = if (feedback.openCocktailId != null) "View" else null,
-            duration = SnackbarDuration.Short
-        )
-        if (result == SnackbarResult.ActionPerformed && feedback.openCocktailId != null) {
-            navController.navigate(Routes.detail(feedback.openCocktailId))
+        coroutineScope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = feedback.message,
+                actionLabel = if (feedback.openCocktailId != null) "View" else null,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed && feedback.openCocktailId != null) {
+                navController.navigate(Routes.detail(feedback.openCocktailId))
+            }
         }
     }
 
     LaunchedEffect(shelvesState.statusMessage) {
         val message = shelvesState.statusMessage ?: return@LaunchedEffect
         shelvesViewModel.dismissStatusMessage()
-        snackbarHostState.currentSnackbarData?.dismiss()
-        snackbarHostState.showSnackbar(
-            message = message,
-            duration = SnackbarDuration.Short
-        )
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short
+            )
+        }
     }
 
     val topLevelRoutes = TopLevelTab.entries.map { it.route }.toSet()
@@ -296,9 +309,9 @@ fun CocktailApp(
                 ExploreScreen(
                     viewModel = vm,
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
-                    isDarkMode = isDarkMode,
-                    onToggleDarkMode = onToggleDarkMode,
                     onOpenBackupClick = { showBackupSheet = true },
+                    showPhotosInLists = imageDisplayMode.showPhotosInLists,
+                    onOpenDisplaySettingsClick = { showDisplaySettingsSheet = true },
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onCreateRecipeClick = { navController.navigate(Routes.editor()) },
                     onOpenShelfSwitcher = { showShelfSwitcher = true }
@@ -316,6 +329,8 @@ fun CocktailApp(
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) },
+                    showPhotosInLists = imageDisplayMode.showPhotosInLists,
+                    onCreateRecipeClick = { navController.navigate(Routes.editor()) },
                     onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
@@ -332,6 +347,8 @@ fun CocktailApp(
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) },
                     onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) },
+                    showPhotosInLists = imageDisplayMode.showPhotosInLists,
+                    onCreateRecipeClick = { navController.navigate(Routes.editor()) },
                     onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
@@ -365,6 +382,7 @@ fun CocktailApp(
                     viewModel = vm,
                     onNavigateBack = { navController.popBackStack() },
                     onEditClick = { id -> navController.navigate(Routes.editor(id)) },
+                    showPhoto = imageDisplayMode.showPhotosInDetails,
                     onShareError = { message -> transferViewModel.showFeedback(message) }
                 )
             }
@@ -495,6 +513,7 @@ fun CocktailApp(
     if (showBackupSheet) {
         BackupAndImportBottomSheet(
             isBusy = transferState.isBusy,
+            showImportStarterLibrary = !transferState.isStarterLibraryImported,
             onDismiss = { showBackupSheet = false },
             onSaveBackupToFile = {
                 transferViewModel.prepareBackupJson { fileName, json ->
@@ -519,7 +538,31 @@ fun CocktailApp(
             },
             onImportFromFile = {
                 openImportLauncher.launch(ShareFileHelper.IMPORT_MIME_TYPES)
+            },
+            onImportStarterLibrary = {
+                showStarterImportDialog = true
             }
+        )
+    }
+
+    if (showDisplaySettingsSheet) {
+        DisplaySettingsBottomSheet(
+            imageDisplayMode = imageDisplayMode,
+            isDarkMode = isDarkMode,
+            onSelectImageDisplayMode = onSelectImageDisplayMode,
+            onToggleDarkMode = onToggleDarkMode,
+            onDismiss = { showDisplaySettingsSheet = false }
+        )
+    }
+
+    if (showStarterImportDialog) {
+        ImportStarterLibraryDialog(
+            isBusy = transferState.isBusy,
+            onConfirm = {
+                showStarterImportDialog = false
+                transferViewModel.importStarterLibrary()
+            },
+            onDismiss = { showStarterImportDialog = false }
         )
     }
 

@@ -17,6 +17,9 @@ interface IngredientDao {
     @Query("SELECT * FROM ingredients ORDER BY name COLLATE NOCASE ASC")
     suspend fun getAllIngredients(): List<IngredientEntity>
 
+    @Query("SELECT COUNT(*) FROM ingredients")
+    suspend fun countIngredients(): Int
+
     @Query("SELECT * FROM ingredients WHERE id = :ingredientId LIMIT 1")
     suspend fun findById(ingredientId: Long): IngredientEntity?
 

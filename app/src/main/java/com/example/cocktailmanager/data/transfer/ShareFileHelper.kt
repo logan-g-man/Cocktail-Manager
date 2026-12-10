@@ -18,7 +18,7 @@ object ShareFileHelper {
 
     private const val SHARED_DIR = "shared"
     private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
-    private const val MAX_IMPORT_BYTES = 5 * 1024 * 1024 // 5 MB safety limit
+    private const val MAX_IMPORT_BYTES = 25 * 1024 * 1024 // 25 MB safety limit (supports embedded custom photos)
     const val JSON_MIME_TYPE = "application/json"
 
     val IMPORT_MIME_TYPES = arrayOf(

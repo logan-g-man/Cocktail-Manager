@@ -13,10 +13,10 @@ The app does not require an account, does not include advertisements, does not u
 
 All information you create or modify in Cocktail Manager is stored exclusively on your device using Android's local database (Room/SQLite) and local preferences (`SharedPreferences`):
 
-- Your stocked bar ingredients ("My Bar")
-- Your custom cocktail recipes, recipe edits, and favorites
+- Your stocked bar ingredients and custom bar shelves ("My Bar")
+- Your custom cocktail recipes, recipe edits, favorites, and any custom cocktail photos you choose from Android's Photo Picker (stored privately inside app storage)
 - Your selected shopping list cocktails and optional-ingredient preference
-- Your light/dark theme preference
+- Your light/dark theme and cocktail artwork display preferences
 
 This data never leaves your device unless you explicitly choose to back it up or share it.
 

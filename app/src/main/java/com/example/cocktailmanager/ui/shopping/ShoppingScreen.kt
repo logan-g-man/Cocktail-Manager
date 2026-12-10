@@ -78,8 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cocktailmanager.ui.components.ActiveShelfPill
+import com.example.cocktailmanager.ui.components.CocktailThumbnail
 import com.example.cocktailmanager.ui.components.EmptyStateCard
-import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
 import com.example.cocktailmanager.ui.components.outsideTapFocusTarget
 import com.example.cocktailmanager.ui.components.rememberOutsideTapFocusController
@@ -99,6 +99,8 @@ fun ShoppingScreen(
     onGoToMyBar: () -> Unit,
     onGoToCanMake: () -> Unit,
     modifier: Modifier = Modifier,
+    showPhotosInLists: Boolean = true,
+    onCreateRecipeClick: (() -> Unit)? = null,
     onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -339,14 +341,27 @@ fun ShoppingScreen(
 
                 if (uiState.cocktailItems.isEmpty()) {
                     item(key = "empty_cocktail_picker") {
+                        val isCatalogEmpty = uiState.totalCocktailCount == 0
                         EmptyStateCard(
-                            icon = Icons.Rounded.SearchOff,
-                            title = "No matching cocktails",
-                            subtitle = "Try clearing your search or switching the filter.",
-                            actionLabel = "Reset Filters",
-                            onActionClick = {
-                                viewModel.onSearchQueryChange("")
-                                viewModel.onFilterChange(ShoppingCocktailFilter.ALL)
+                            icon = if (isCatalogEmpty) Icons.Rounded.LocalBar else Icons.Rounded.SearchOff,
+                            title = if (isCatalogEmpty) "No recipes yet" else "No matching cocktails",
+                            subtitle = if (isCatalogEmpty) {
+                                "Add cocktail recipes to plan which ingredients you need to pick up."
+                            } else {
+                                "Try clearing your search or switching the filter."
+                            },
+                            actionLabel = if (isCatalogEmpty) {
+                                if (onCreateRecipeClick != null) "Add Recipe" else null
+                            } else {
+                                "Reset Filters"
+                            },
+                            onActionClick = if (isCatalogEmpty) {
+                                onCreateRecipeClick
+                            } else {
+                                {
+                                    viewModel.onSearchQueryChange("")
+                                    viewModel.onFilterChange(ShoppingCocktailFilter.ALL)
+                                }
                             }
                         )
                     }
@@ -358,6 +373,7 @@ fun ShoppingScreen(
                         SelectableShoppingCocktailCard(
                             item = item,
                             hasAnySelected = uiState.selectedCocktails.isNotEmpty(),
+                            showPhoto = showPhotosInLists,
                             onToggleSelect = { viewModel.toggleCocktailSelected(item.cocktail.id) },
                             onOpenRecipe = { onCocktailClick(item.cocktail.id) }
                         )
@@ -645,6 +661,7 @@ fun ShoppingScreen(
 private fun SelectableShoppingCocktailCard(
     item: ShoppingCocktailItem,
     hasAnySelected: Boolean,
+    showPhoto: Boolean,
     onToggleSelect: () -> Unit,
     onOpenRecipe: () -> Unit
 ) {
@@ -674,10 +691,13 @@ private fun SelectableShoppingCocktailCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlasswareBadge(
+            CocktailThumbnail(
+                imageUri = cocktail.imageUri,
                 glassware = cocktail.glassware,
                 category = cocktail.category,
                 iconColor = cocktail.iconColor,
+                showPhoto = showPhoto,
+                contentDescription = cocktail.name,
                 size = 52.dp,
                 cornerRadius = 14.dp
             )
@@ -728,6 +748,15 @@ private fun SelectableShoppingCocktailCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (item.matchedIngredients.isNotEmpty()) {
+                    Text(
+                        text = "Contains: ${item.matchedIngredients.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(6.dp))
             TextButton(

@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
+import com.example.cocktailmanager.domain.model.CocktailSearchEngine
+import com.example.cocktailmanager.domain.model.CocktailSearchEvaluation
 import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
@@ -27,7 +29,8 @@ data class ShoppingCocktailItem(
     val cocktail: Cocktail,
     val isSelected: Boolean,
     val missingIngredients: List<Ingredient>,
-    val additionalMissingCount: Int
+    val additionalMissingCount: Int,
+    val matchedIngredients: List<String> = emptyList()
 ) {
     val alreadyMakeable: Boolean get() = missingIngredients.isEmpty()
 }
@@ -52,6 +55,7 @@ data class ShoppingUiState(
     val includeOptional: Boolean = false,
     val onHandIngredientCount: Int = 0,
     val totalIngredientCount: Int = 0,
+    val totalCocktailCount: Int = 0,
     val selectedCocktails: List<Cocktail> = emptyList(),
     val cocktailItems: List<ShoppingCocktailItem> = emptyList(),
     val shoppingGroups: List<ShoppingCategoryGroup> = emptyList(),
@@ -147,10 +151,10 @@ class ShoppingViewModel(
         }
 
         val plannedBuyIds = ingredientById.keys
-        val trimmedQuery = query.trim().lowercase()
+        val hasSearchQuery = query.isNotBlank()
 
         val cocktailItems = cocktails
-            .map { cocktail ->
+            .mapNotNull { cocktail ->
                 val isSelected = cocktail.id in validSelectedIds
                 val missing = cocktail.ingredients
                     .filter { item -> !item.ingredient.isOnHand && (includeOpt || !item.isOptional) }
@@ -161,35 +165,47 @@ class ShoppingViewModel(
                 } else {
                     missing.count { it.id !in plannedBuyIds }
                 }
-                ShoppingCocktailItem(
+                val item = ShoppingCocktailItem(
                     cocktail = cocktail,
                     isSelected = isSelected,
                     missingIngredients = missing,
                     additionalMissingCount = additionalCount
                 )
-            }
-            .filter { item ->
                 val passesFilter = when (activeFilter) {
                     ShoppingCocktailFilter.ALL -> true
                     ShoppingCocktailFilter.NEED_INGREDIENTS -> !item.alreadyMakeable
                     ShoppingCocktailFilter.SELECTED -> item.isSelected
                     ShoppingCocktailFilter.FAVORITES -> item.cocktail.isFavorite
                 }
-                if (!passesFilter) return@filter false
-                if (trimmedQuery.isEmpty()) return@filter true
+                if (!passesFilter) return@mapNotNull null
 
-                val c = item.cocktail
-                c.name.lowercase().contains(trimmedQuery) ||
-                    c.baseSpirit.lowercase().contains(trimmedQuery) ||
-                    c.category.displayName.lowercase().contains(trimmedQuery) ||
-                    c.ingredients.any { it.ingredient.name.lowercase().contains(trimmedQuery) }
+                if (!hasSearchQuery) {
+                    item to null
+                } else {
+                    val eval = CocktailSearchEngine.evaluateCocktail(cocktail, query)
+                        ?: return@mapNotNull null
+                    item.copy(matchedIngredients = eval.matchedIngredients) to eval
+                }
             }
             .sortedWith(
-                compareByDescending<ShoppingCocktailItem> { it.isSelected }
-                    .thenBy { it.alreadyMakeable }
-                    .thenBy { it.additionalMissingCount }
-                    .thenBy { it.cocktail.name.lowercase() }
+                if (hasSearchQuery) {
+                    compareBy<Pair<ShoppingCocktailItem, CocktailSearchEvaluation?>> {
+                        it.second?.score ?: Int.MAX_VALUE
+                    }
+                        .thenByDescending { it.first.isSelected }
+                        .thenBy { it.first.alreadyMakeable }
+                        .thenBy { it.first.additionalMissingCount }
+                        .thenBy { it.first.cocktail.name.lowercase() }
+                } else {
+                    compareByDescending<Pair<ShoppingCocktailItem, CocktailSearchEvaluation?>> {
+                        it.first.isSelected
+                    }
+                        .thenBy { it.first.alreadyMakeable }
+                        .thenBy { it.first.additionalMissingCount }
+                        .thenBy { it.first.cocktail.name.lowercase() }
+                }
             )
+            .map { it.first }
 
         ShoppingUiState(
             activeShelf = activeShelf,
@@ -199,6 +215,7 @@ class ShoppingViewModel(
             includeOptional = includeOpt,
             onHandIngredientCount = ingredients.count { it.isOnHand },
             totalIngredientCount = ingredients.size,
+            totalCocktailCount = cocktails.size,
             selectedCocktails = selectedCocktails,
             cocktailItems = cocktailItems,
             shoppingGroups = shoppingGroups,

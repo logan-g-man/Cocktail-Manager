@@ -37,7 +37,9 @@ fun CocktailCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
-    showMissingList: Boolean = false
+    showMissingList: Boolean = false,
+    showPhoto: Boolean = true,
+    matchedIngredients: List<String> = emptyList()
 ) {
     val cocktail = match.cocktail
 
@@ -55,11 +57,14 @@ fun CocktailCard(
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                GlasswareBadge(
+                CocktailThumbnail(
+                    imageUri = cocktail.imageUri,
                     glassware = cocktail.glassware,
                     category = cocktail.category,
                     iconColor = cocktail.iconColor,
-                    size = 60.dp,
+                    showPhoto = showPhoto,
+                    contentDescription = cocktail.name,
+                    size = 64.dp,
                     cornerRadius = 16.dp
                 )
                 Spacer(modifier = Modifier.width(14.dp))
@@ -128,6 +133,23 @@ fun CocktailCard(
                     MetadataPill(
                         text = "Custom",
                         highlighted = true
+                    )
+                }
+            }
+
+            if (matchedIngredients.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                    Text(
+                        text = "Contains: ${matchedIngredients.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }

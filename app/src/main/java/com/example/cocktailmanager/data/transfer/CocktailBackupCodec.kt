@@ -1,5 +1,6 @@
 package com.example.cocktailmanager.data.transfer
 
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.DrinkColor
@@ -25,6 +26,7 @@ object CocktailBackupCodec {
     private const val KEY_BASE_SPIRIT = "baseSpirit"
     private const val KEY_GLASSWARE = "glassware"
     private const val KEY_ICON_COLOR = "iconColor"
+    private const val KEY_CUSTOM_PHOTO_BASE64 = "customPhotoBase64"
     private const val KEY_GARNISH = "garnish"
     private const val KEY_INSTRUCTIONS = "instructions"
     private const val KEY_IS_FAVORITE = "isFavorite"
@@ -41,20 +43,27 @@ object CocktailBackupCodec {
     private const val MAX_BAR_SHELVES = 200
     private const val MAX_INGREDIENTS_PER_RECIPE = 100
     private const val MAX_INSTRUCTIONS_PER_RECIPE = 100
-    private const val MAX_SHORT_TEXT_LENGTH = 200
-    private const val MAX_LONG_TEXT_LENGTH = 2_000
+    private const val MAX_SHORT_TEXT_LENGTH = 500
+    private const val MAX_LONG_TEXT_LENGTH = 8_000
+    private const val MAX_EMBEDDED_PHOTOS_PER_PAYLOAD = 100
 
     fun encodeFullBackup(
         cocktails: List<Cocktail>,
         ingredients: List<Ingredient>,
         barShelves: List<BarShelfExportItem> = emptyList(),
-        exportedAt: Long = System.currentTimeMillis()
+        exportedAt: Long = System.currentTimeMillis(),
+        encodeLocalPhoto: ((String) -> String?)? = null
     ): String {
         val payload = CocktailBackupPayload(
             schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
             type = BackupPayloadType.BACKUP,
             exportedAt = exportedAt,
-            recipes = cocktails.map { it.toExportItem(includeFavorite = true) },
+            recipes = cocktails.map {
+                it.toExportItem(
+                    includeFavorite = true,
+                    encodeLocalPhoto = encodeLocalPhoto
+                )
+            },
             barIngredients = ingredients.map { it.toExportItem() },
             barShelves = barShelves
         )
@@ -63,13 +72,19 @@ object CocktailBackupCodec {
 
     fun encodeSingleRecipe(
         cocktail: Cocktail,
-        exportedAt: Long = System.currentTimeMillis()
+        exportedAt: Long = System.currentTimeMillis(),
+        encodeLocalPhoto: ((String) -> String?)? = null
     ): String {
         val payload = CocktailBackupPayload(
             schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
             type = BackupPayloadType.RECIPE,
             exportedAt = exportedAt,
-            recipes = listOf(cocktail.toExportItem(includeFavorite = false)),
+            recipes = listOf(
+                cocktail.toExportItem(
+                    includeFavorite = false,
+                    encodeLocalPhoto = encodeLocalPhoto
+                )
+            ),
             barIngredients = emptyList(),
             barShelves = emptyList()
         )
@@ -162,10 +177,15 @@ object CocktailBackupCodec {
                     IllegalArgumentException("Backup contains too many recipes to import.")
                 )
             }
+            var embeddedPhotoCount = 0
             val recipes = buildList {
                 for (i in 0 until recipesArray.length()) {
                     val obj = recipesArray.optJSONObject(i) ?: continue
-                    val parsed = decodeRecipe(obj) ?: continue
+                    val allowEmbeddedPhoto = embeddedPhotoCount < MAX_EMBEDDED_PHOTOS_PER_PAYLOAD
+                    val parsed = decodeRecipe(obj, allowEmbeddedPhoto) ?: continue
+                    if (parsed.embeddedPhotoBase64 != null) {
+                        embeddedPhotoCount++
+                    }
                     add(parsed)
                 }
             }
@@ -274,6 +294,11 @@ object CocktailBackupCodec {
         } else {
             put(KEY_ICON_COLOR, JSONObject.NULL)
         }
+        val safeEmbeddedPhoto = recipe.embeddedPhotoBase64
+            ?.takeIf { CocktailPhotoStorage.decodeEmbeddedWebpBase64(it) != null }
+        if (safeEmbeddedPhoto != null) {
+            put(KEY_CUSTOM_PHOTO_BASE64, safeEmbeddedPhoto)
+        }
         put(KEY_GARNISH, recipe.garnish)
         put(KEY_IS_FAVORITE, recipe.isFavorite)
         put(KEY_IS_CUSTOM, recipe.isCustom)
@@ -296,7 +321,7 @@ object CocktailBackupCodec {
         put(KEY_INGREDIENTS, ingredientsArray)
     }
 
-    private fun decodeRecipe(obj: JSONObject): RecipeExportItem? {
+    private fun decodeRecipe(obj: JSONObject, allowEmbeddedPhoto: Boolean): RecipeExportItem? {
         val name = sanitizeText(obj.optString(KEY_NAME, ""), MAX_SHORT_TEXT_LENGTH)
         if (name.isEmpty()) return null
 
@@ -351,6 +376,18 @@ object CocktailBackupCodec {
             }
         }
 
+        val rawEmbeddedPhoto = if (
+            allowEmbeddedPhoto &&
+            !obj.isNull(KEY_CUSTOM_PHOTO_BASE64)
+        ) {
+            obj.optString(KEY_CUSTOM_PHOTO_BASE64, "")
+        } else {
+            null
+        }
+        val safeEmbeddedPhoto = rawEmbeddedPhoto
+            ?.filterNot { it.isWhitespace() }
+            ?.takeIf { CocktailPhotoStorage.decodeEmbeddedWebpBase64(it) != null }
+
         return RecipeExportItem(
             name = name,
             description = sanitizeText(obj.optString(KEY_DESCRIPTION, ""), MAX_LONG_TEXT_LENGTH),
@@ -359,6 +396,9 @@ object CocktailBackupCodec {
                 .ifEmpty { "Mixed" },
             glassware = glassware,
             iconColor = iconColor,
+            imageUri = null,
+            imageAttribution = null,
+            embeddedPhotoBase64 = safeEmbeddedPhoto,
             garnish = sanitizeText(obj.optString(KEY_GARNISH, ""), MAX_SHORT_TEXT_LENGTH),
             instructions = instructions,
             isFavorite = obj.optBoolean(KEY_IS_FAVORITE, false),

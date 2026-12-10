@@ -1,5 +1,6 @@
 package com.example.cocktailmanager.data.transfer
 
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
@@ -45,6 +46,9 @@ data class RecipeExportItem(
     val baseSpirit: String,
     val glassware: GlasswareType,
     val iconColor: DrinkColor? = null,
+    val imageUri: String? = null,
+    val imageAttribution: String? = null,
+    val embeddedPhotoBase64: String? = null,
     val garnish: String,
     val instructions: List<String>,
     val isFavorite: Boolean = false,
@@ -83,7 +87,8 @@ data class ImportPreview(
     val matchingRecipeCount: Int,
     val totalInventoryCount: Int,
     val onHandInventoryCount: Int,
-    val shelfCount: Int = 0
+    val shelfCount: Int = 0,
+    val customPhotoCount: Int = 0
 )
 
 data class ImportResult(
@@ -101,34 +106,53 @@ fun Ingredient.toExportItem(): BarIngredientExportItem = BarIngredientExportItem
     isOnHand = isOnHand
 )
 
-fun Cocktail.toExportItem(includeFavorite: Boolean): RecipeExportItem = RecipeExportItem(
-    name = name,
-    description = description,
-    category = category,
-    baseSpirit = baseSpirit,
-    glassware = glassware,
-    iconColor = iconColor,
-    garnish = garnish,
-    instructions = instructions,
-    isFavorite = if (includeFavorite) isFavorite else false,
-    isCustom = isCustom,
-    ingredients = ingredients
-        .sortedBy { it.sortOrder }
-        .map { item ->
-            RecipeIngredientExportItem(
-                name = item.ingredient.name,
-                category = item.ingredient.category,
-                amount = item.amount,
-                isOptional = item.isOptional
-            )
-        }
-)
+fun Cocktail.toExportItem(
+    includeFavorite: Boolean,
+    encodeLocalPhoto: ((String) -> String?)? = null
+): RecipeExportItem {
+    val embeddedPhotoBase64 = if (
+        CocktailPhotoStorage.isUserPhotoUri(imageUri) &&
+        encodeLocalPhoto != null
+    ) {
+        encodeLocalPhoto(imageUri!!)
+            ?.takeIf { CocktailPhotoStorage.decodeEmbeddedWebpBase64(it) != null }
+    } else {
+        null
+    }
+    return RecipeExportItem(
+        name = name,
+        description = description,
+        category = category,
+        baseSpirit = baseSpirit,
+        glassware = glassware,
+        iconColor = iconColor,
+        imageUri = null,
+        imageAttribution = null,
+        embeddedPhotoBase64 = embeddedPhotoBase64,
+        garnish = garnish,
+        instructions = instructions,
+        isFavorite = if (includeFavorite) isFavorite else false,
+        isCustom = isCustom,
+        ingredients = ingredients
+            .sortedBy { it.sortOrder }
+            .map { item ->
+                RecipeIngredientExportItem(
+                    name = item.ingredient.name,
+                    category = item.ingredient.category,
+                    amount = item.amount,
+                    isOptional = item.isOptional
+                )
+            }
+    )
+}
 
 fun RecipeExportItem.toDraft(
     existingId: Long? = null,
     overrideName: String? = null,
     isFavoriteOverride: Boolean = isFavorite,
-    isCustomOverride: Boolean = isCustom
+    isCustomOverride: Boolean = isCustom,
+    imageUriOverride: String? = imageUri,
+    imageAttributionOverride: String? = imageAttribution
 ): CocktailDraft = CocktailDraft(
     id = existingId,
     name = (overrideName ?: name).trim(),
@@ -137,6 +161,8 @@ fun RecipeExportItem.toDraft(
     baseSpirit = baseSpirit.trim().ifEmpty { "Mixed" },
     glassware = glassware,
     iconColor = iconColor,
+    imageUri = imageUriOverride,
+    imageAttribution = imageAttributionOverride,
     garnish = garnish.trim(),
     instructions = instructions.map { it.trim() }.filter { it.isNotEmpty() },
     ingredients = ingredients.map { item ->

@@ -24,7 +24,7 @@ import com.example.cocktailmanager.data.local.entity.IngredientEntity
         BarShelfEntity::class,
         BarShelfIngredientCrossRef::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -101,6 +101,13 @@ abstract class CocktailDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cocktails ADD COLUMN imageUri TEXT")
+                db.execSQL("ALTER TABLE cocktails ADD COLUMN imageAttribution TEXT")
+            }
+        }
+
         fun getInstance(context: Context): CocktailDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -108,7 +115,7 @@ abstract class CocktailDatabase : RoomDatabase() {
                     CocktailDatabase::class.java,
                     "cocktail_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

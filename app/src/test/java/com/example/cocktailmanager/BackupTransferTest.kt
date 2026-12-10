@@ -4,6 +4,7 @@ import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.data.repository.ShelfOperationResult
+import com.example.cocktailmanager.data.repository.StarterImportResult
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
 import com.example.cocktailmanager.data.transfer.BarIngredientExportItem
 import com.example.cocktailmanager.data.transfer.BarShelfExportItem
@@ -206,7 +207,7 @@ class BackupTransferTest {
 
     @Test
     fun `codec strips delimiter control characters and bounds long text`() {
-        val longDescription = "a".repeat(3_000)
+        val longDescription = "a".repeat(10_000)
         val json = """
             {
               "schemaVersion": 1,
@@ -230,7 +231,7 @@ class BackupTransferTest {
         val decoded = CocktailBackupCodec.decode(json).getOrThrow()
         val recipe = decoded.recipes.single()
         assertEquals("CleanDrink", recipe.name)
-        assertEquals(2_000, recipe.description.length)
+        assertEquals(8_000, recipe.description.length)
         assertEquals("Step one injected", recipe.instructions.single())
     }
 
@@ -694,6 +695,15 @@ private class InMemoryTransferRepository : CocktailRepository {
             singleImportedCocktailId = singleId
         )
     }
+
+    override fun observeStarterLibraryImported(): Flow<Boolean> = MutableStateFlow(false)
+
+    override suspend fun importStarterLibrary(): StarterImportResult =
+        StarterImportResult(addedRecipes = 0, skippedExistingRecipes = 0, addedIngredients = 0)
+
+    override suspend fun resolveInitialStartup(): Boolean = false
+
+    override suspend fun completeInitialSetup(preloadStarterData: Boolean) = Unit
 
     override suspend fun seedIfEmpty() = Unit
 }

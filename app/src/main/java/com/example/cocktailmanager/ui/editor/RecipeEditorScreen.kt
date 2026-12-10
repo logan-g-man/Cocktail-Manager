@@ -1,5 +1,8 @@
 package com.example.cocktailmanager.ui.editor
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SuggestionChip
@@ -58,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,12 +71,15 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.domain.model.CocktailCategory
+import com.example.cocktailmanager.domain.model.CocktailSearchEngine
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.ui.components.CocktailHeroPhoto
 import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.OutsideTapFocusController
 import com.example.cocktailmanager.ui.components.categoryAccentColor
@@ -88,8 +97,17 @@ fun RecipeEditorScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val focusController = rememberOutsideTapFocusController()
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            viewModel.onPhotoPicked(context, pickedUri)
+        }
+    }
 
     Scaffold(
         modifier = modifier
@@ -145,6 +163,114 @@ fun RecipeEditorScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item(key = "photo_section") {
+                EditorSectionCard(title = "Cocktail Photo") {
+                    val currentPhotoUri = uiState.imageUri?.trim()?.takeIf { it.isNotEmpty() }
+                    if (currentPhotoUri != null) {
+                        CocktailHeroPhoto(
+                            imageUri = currentPhotoUri,
+                            cocktailName = uiState.name.ifBlank { "Cocktail" },
+                            attribution = uiState.imageAttribution,
+                            height = 200.dp,
+                            cornerRadius = 18.dp
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                GlasswareBadge(
+                                    glassware = uiState.glassware,
+                                    category = uiState.category,
+                                    iconColor = uiState.iconColor,
+                                    size = 56.dp,
+                                    cornerRadius = 14.dp
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "No photo selected",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Using cocktail icon. Add a photo from your device anytime.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.photoError != null) {
+                        Text(
+                            text = uiState.photoError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !uiState.isProcessingPhoto && !uiState.isSaving
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    uiState.isProcessingPhoto -> "Loading photo..."
+                                    currentPhotoUri != null -> "Change Photo"
+                                    else -> "Add Photo"
+                                }
+                            )
+                        }
+
+                        if (currentPhotoUri != null) {
+                            OutlinedButton(
+                                onClick = viewModel::onRemovePhoto,
+                                enabled = !uiState.isProcessingPhoto && !uiState.isSaving
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Remove Photo")
+                            }
+                        }
+                    }
+
+                    if (CocktailPhotoStorage.isUserPhotoUri(currentPhotoUri)) {
+                        Text(
+                            text = "Custom photos are stored on your device and embedded when you back up or share this recipe as a .json file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             item(key = "basics_section") {
                 EditorSectionCard(title = "Details") {
                     OutlinedTextField(
@@ -341,13 +467,11 @@ fun RecipeEditorScreen(
 
             item(key = "instructions_section") {
                 EditorSectionCard(title = "Preparation Steps") {
-                    if (uiState.instructionsError != null) {
-                        Text(
-                            text = uiState.instructionsError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                    Text(
+                        text = "Optional — leave blank to save with ingredients only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     uiState.steps.forEachIndexed { index, stepRow ->
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -384,7 +508,7 @@ fun RecipeEditorScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    if (uiState.steps.size > 1) {
+                                    if (uiState.steps.size > 1 || stepRow.text.isNotBlank()) {
                                         IconButton(
                                             onClick = { viewModel.removeStepRow(stepRow.rowId) },
                                             modifier = Modifier.size(32.dp)
@@ -530,7 +654,19 @@ private fun BaseSpiritEditorField(
     }
     val spiritSuggestions = if (trimmedQuery.isNotEmpty() && exactSpiritMatch == null) {
         knownSpirits
-            .filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+            .mapNotNull { spirit ->
+                val score = CocktailSearchEngine.evaluateIngredient(
+                    ingredient = spirit,
+                    rawQuery = trimmedQuery,
+                    includeCategory = false
+                ) ?: return@mapNotNull null
+                spirit to score
+            }
+            .sortedWith(
+                compareBy<Pair<Ingredient, Int>> { it.second }
+                    .thenBy { it.first.name.lowercase() }
+            )
+            .map { it.first }
             .take(6)
     } else {
         emptyList()
@@ -699,7 +835,19 @@ private fun IngredientEditorRow(
     }
     val suggestions = if (trimmedQuery.isNotEmpty() && exactMatch == null) {
         knownIngredients
-            .filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+            .mapNotNull { ingredient ->
+                val score = CocktailSearchEngine.evaluateIngredient(
+                    ingredient = ingredient,
+                    rawQuery = trimmedQuery,
+                    includeCategory = false
+                ) ?: return@mapNotNull null
+                ingredient to score
+            }
+            .sortedWith(
+                compareBy<Pair<Ingredient, Int>> { it.second }
+                    .thenBy { it.first.name.lowercase() }
+            )
+            .map { it.first }
             .take(6)
     } else {
         emptyList()

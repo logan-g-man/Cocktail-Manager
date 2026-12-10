@@ -47,8 +47,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,9 +62,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.data.transfer.CocktailBackupCodec
 import com.example.cocktailmanager.data.transfer.RecipeTextFormatter
 import com.example.cocktailmanager.data.transfer.ShareFileHelper
+import com.example.cocktailmanager.ui.components.CocktailHeroPhoto
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.MatchStatusBadge
@@ -72,11 +79,13 @@ fun CocktailDetailScreen(
     onNavigateBack: () -> Unit,
     onEditClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    showPhoto: Boolean = true,
     onShareError: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -187,6 +196,10 @@ fun CocktailDetailScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item(key = "hero") {
+                val photoUri = cocktail.imageUri?.trim()?.takeIf { it.isNotEmpty() }
+                var photoFailed by remember(photoUri) { mutableStateOf(false) }
+                val shouldShowHeroPhoto = showPhoto && photoUri != null && !photoFailed
+
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -196,21 +209,16 @@ fun CocktailDetailScreen(
                         modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            GlasswareBadge(
-                                glassware = cocktail.glassware,
-                                category = cocktail.category,
-                                iconColor = cocktail.iconColor,
-                                size = 84.dp,
-                                cornerRadius = 22.dp
+                        if (shouldShowHeroPhoto) {
+                            CocktailHeroPhoto(
+                                imageUri = photoUri,
+                                cocktailName = cocktail.name,
+                                attribution = cocktail.imageAttribution,
+                                onLoadFailed = { photoFailed = true }
                             )
-                            Spacer(modifier = Modifier.width(16.dp))
                             Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = cocktail.name,
@@ -226,6 +234,39 @@ fun CocktailDetailScreen(
                                         null
                                     }
                                 )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                GlasswareBadge(
+                                    glassware = cocktail.glassware,
+                                    category = cocktail.category,
+                                    iconColor = cocktail.iconColor,
+                                    size = 84.dp,
+                                    cornerRadius = 22.dp
+                                )
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = cocktail.name,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    MatchStatusBadge(
+                                        match = match,
+                                        selected = uiState.highlightMissingIngredients,
+                                        onClick = if (match.missingCount > 0) {
+                                            viewModel::toggleHighlightMissingIngredients
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                }
                             }
                         }
 
@@ -455,6 +496,7 @@ fun CocktailDetailScreen(
     if (showShareSheet && cocktail != null) {
         ShareRecipeBottomSheet(
             recipeName = cocktail.name,
+            hasCustomPhoto = CocktailPhotoStorage.isUserPhotoUri(cocktail.imageUri),
             onDismiss = { showShareSheet = false },
             onShareAsText = {
                 val formatted = RecipeTextFormatter.format(cocktail)
@@ -465,15 +507,24 @@ fun CocktailDetailScreen(
                 )
             },
             onShareAsFile = {
-                val json = CocktailBackupCodec.encodeSingleRecipe(cocktail)
-                val fileName = ShareFileHelper.recipeFileName(cocktail.name)
-                ShareFileHelper.shareJsonFile(
-                    context = context,
-                    fileName = fileName,
-                    json = json,
-                    chooserTitle = "Share ${cocktail.name}"
-                ).onFailure { error ->
-                    onShareError(error.message ?: "Could not share recipe file.")
+                coroutineScope.launch {
+                    val json = withContext(Dispatchers.IO) {
+                        CocktailBackupCodec.encodeSingleRecipe(
+                            cocktail = cocktail,
+                            encodeLocalPhoto = { uri ->
+                                CocktailPhotoStorage.readUserPhotoAsBase64(context, uri)
+                            }
+                        )
+                    }
+                    val fileName = ShareFileHelper.recipeFileName(cocktail.name)
+                    ShareFileHelper.shareJsonFile(
+                        context = context,
+                        fileName = fileName,
+                        json = json,
+                        chooserTitle = "Share ${cocktail.name}"
+                    ).onFailure { error ->
+                        onShareError(error.message ?: "Could not share recipe file.")
+                    }
                 }
             }
         )

@@ -3,6 +3,7 @@ package com.example.cocktailmanager.ui.transfer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.data.repository.StarterImportResult
 import com.example.cocktailmanager.data.transfer.CocktailBackupCodec
 import com.example.cocktailmanager.data.transfer.ImportMode
 import com.example.cocktailmanager.data.transfer.ImportPreview
@@ -23,7 +24,8 @@ data class BackupTransferUiState(
     val isBusy: Boolean = false,
     val pendingImport: ImportPreview? = null,
     val selectedMode: ImportMode = ImportMode.MERGE_UPDATE,
-    val feedback: TransferFeedback? = null
+    val feedback: TransferFeedback? = null,
+    val isStarterLibraryImported: Boolean = true
 )
 
 class BackupTransferViewModel(
@@ -32,6 +34,14 @@ class BackupTransferViewModel(
 
     private val _uiState = MutableStateFlow(BackupTransferUiState())
     val uiState: StateFlow<BackupTransferUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.observeStarterLibraryImported().collect { imported ->
+                _uiState.update { it.copy(isStarterLibraryImported = imported) }
+            }
+        }
+    }
 
     fun prepareBackupJson(onReady: (fileName: String, json: String) -> Unit) {
         if (_uiState.value.isBusy) return
@@ -157,12 +167,57 @@ class BackupTransferViewModel(
         }
     }
 
+    fun importStarterLibrary() {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val result = repository.importStarterLibrary()
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        feedback = TransferFeedback(
+                            message = formatStarterImportMessage(result)
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        feedback = TransferFeedback(
+                            message = "Failed to import starter library."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun showFeedback(message: String) {
         _uiState.update { it.copy(feedback = TransferFeedback(message)) }
     }
 
     fun dismissFeedback() {
         _uiState.update { it.copy(feedback = null) }
+    }
+
+    private fun formatStarterImportMessage(result: StarterImportResult): String {
+        if (result.addedRecipes == 0 && result.addedIngredients == 0) {
+            return "Starter library is already in your bar"
+        }
+
+        val parts = buildList {
+            if (result.addedRecipes > 0) {
+                val label = if (result.addedRecipes == 1) "starter recipe" else "starter recipes"
+                add("${result.addedRecipes} $label")
+            }
+            if (result.addedIngredients > 0) {
+                val label = if (result.addedIngredients == 1) "ingredient" else "ingredients"
+                add("${result.addedIngredients} $label")
+            }
+        }
+        return "Imported ${parts.joinToString(" • ")}"
     }
 
     private fun formatImportMessage(preview: ImportPreview, result: ImportResult): String {

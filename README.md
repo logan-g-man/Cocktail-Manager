@@ -4,11 +4,13 @@ An offline-first Android app for tracking your home bar inventory, discovering c
 
 > **100% Offline & Private:** Cocktail Manager requests no `INTERNET` permission, requires no account, contains no ads or analytics SDKs, and stores all data locally on your device.
 
-## How to install:
+## How to Install
 
-1. Join the Google Group: https://groups.google.com/u/3/g/cocktail-manager-alpha-testing
-2. Opt-in to Alpha testing: *pending*
-3. Install the app on Google Play Store
+1. **Join the Google Group:** [Cocktail Manager Alpha Testing](https://groups.google.com/u/3/g/cocktail-manager-alpha-testing)
+2. **Opt-in to Alpha Testing:**
+   - [Join on Android](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
+   - [Join on the Web](https://play.google.com/apps/testing/io.github.logangman.cocktailmanager)
+3. **Install the App:** Download from the [Google Play Store](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
 
 ---
 
@@ -105,6 +107,7 @@ The signed output is generated at `app/build/outputs/bundle/release/app-release.
 
 ## Privacy Policy & Play Store
 
+- **Google Play Store:** [Cocktail Manager on Google Play](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
 - **Privacy Policy:** [PRIVACY_POLICY.md](PRIVACY_POLICY.md) · [Web version (GitHub Pages)](https://logan-g-man.github.io/Cocktail-Manager/privacy-policy.html)
 - **Play Store Assets & Listing Guide:** [play-store-assets/STORE_LISTING.md](play-store-assets/STORE_LISTING.md)
 

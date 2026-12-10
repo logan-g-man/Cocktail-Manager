@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.CocktailMatcher
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +25,8 @@ data class IngredientCategoryGroup(
 
 data class MyBarUiState(
     val searchQuery: String = "",
+    val activeShelf: BarShelf? = null,
+    val shelfCount: Int = 1,
     val groups: List<IngredientCategoryGroup> = emptyList(),
     val allIngredients: List<Ingredient> = emptyList(),
     val recipeCountByIngredientId: Map<Long, Int> = emptyMap(),
@@ -31,7 +35,10 @@ data class MyBarUiState(
     val makeableCocktailsCount: Int = 0,
     val statusMessage: String? = null,
     val isLoading: Boolean = true
-)
+) {
+    val activeShelfName: String
+        get() = activeShelf?.name ?: DEFAULT_BAR_SHELF_NAME
+}
 
 class MyBarViewModel(
     private val repository: CocktailRepository
@@ -43,9 +50,11 @@ class MyBarViewModel(
     val uiState: StateFlow<MyBarUiState> = combine(
         repository.observeAllIngredients(),
         repository.observeAllCocktails(),
+        repository.observeBarShelves(),
         searchQuery,
         statusMessage
-    ) { ingredients, cocktails, query, message ->
+    ) { ingredients, cocktails, shelves, query, message ->
+        val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
         val trimmed = query.trim().lowercase()
         val filtered = if (trimmed.isEmpty()) {
             ingredients
@@ -92,6 +101,8 @@ class MyBarViewModel(
 
         MyBarUiState(
             searchQuery = query,
+            activeShelf = activeShelf,
+            shelfCount = shelves.size.coerceAtLeast(1),
             groups = groups,
             allIngredients = ingredients,
             recipeCountByIngredientId = recipeIdsByIngredient.mapValues { it.value.size },

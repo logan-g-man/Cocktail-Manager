@@ -83,6 +83,7 @@ import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.ui.components.ActiveShelfPill
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
 import com.example.cocktailmanager.ui.components.outsideTapFocusTarget
@@ -94,7 +95,8 @@ fun MyBarScreen(
     viewModel: MyBarViewModel,
     bottomBarPadding: PaddingValues,
     onGoToCanMake: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -223,39 +225,64 @@ fun MyBarScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp, vertical = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${uiState.onHandCount} ingredients on hand",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = if (uiState.makeableCocktailsCount > 0) {
-                                        "${uiState.makeableCocktailsCount} cocktails ready to make"
-                                    } else {
-                                        "Tap items below to stock your bar"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                            if (uiState.makeableCocktailsCount > 0) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                FilledTonalButton(onClick = onGoToCanMake) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LocalBar,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                            ActiveShelfPill(
+                                shelfName = uiState.activeShelfName,
+                                shelfCount = uiState.shelfCount,
+                                onClick = onOpenShelfSwitcher
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${uiState.onHandCount} ingredients on hand",
+                                        style = MaterialTheme.typography.titleMedium
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Drinks")
+                                    Text(
+                                        text = if (uiState.makeableCocktailsCount > 0) {
+                                            "${uiState.makeableCocktailsCount} cocktails ready to make"
+                                        } else {
+                                            "Tap items below to stock ${uiState.activeShelfName}"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                if (uiState.makeableCocktailsCount > 0) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    FilledTonalButton(onClick = onGoToCanMake) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalBar,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Drinks")
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            } else if (uiState.shelfCount > 1) {
+                item(key = "manage_shared_note") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Renaming, merging, or deleting ingredients updates your shared ingredient catalog across all ${uiState.shelfCount} shelves.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
                     }
                 }
             }
@@ -401,8 +428,16 @@ fun MyBarScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear My Bar?") },
-            text = { Text("This will deselect all ${uiState.onHandCount} on-hand ingredients. Your recipes won't be affected.") },
+            title = { Text("Clear \"${uiState.activeShelfName}\"?") },
+            text = {
+                Text(
+                    if (uiState.shelfCount > 1) {
+                        "This will deselect all ${uiState.onHandCount} on-hand ingredients on \"${uiState.activeShelfName}\". Your other shelves and recipes won't be affected."
+                    } else {
+                        "This will deselect all ${uiState.onHandCount} on-hand ingredients. Your recipes won't be affected."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

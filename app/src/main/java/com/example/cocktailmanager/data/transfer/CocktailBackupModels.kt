@@ -25,6 +25,12 @@ data class BarIngredientExportItem(
     val isOnHand: Boolean
 )
 
+data class BarShelfExportItem(
+    val name: String,
+    val isActive: Boolean = false,
+    val onHandIngredients: List<String> = emptyList()
+)
+
 data class RecipeIngredientExportItem(
     val name: String,
     val category: IngredientCategory,
@@ -51,13 +57,17 @@ data class CocktailBackupPayload(
     val type: BackupPayloadType,
     val exportedAt: Long,
     val recipes: List<RecipeExportItem>,
-    val barIngredients: List<BarIngredientExportItem> = emptyList()
+    val barIngredients: List<BarIngredientExportItem> = emptyList(),
+    val barShelves: List<BarShelfExportItem> = emptyList()
 ) {
     val isSingleRecipeShare: Boolean
-        get() = type == BackupPayloadType.RECIPE && recipes.size == 1 && barIngredients.isEmpty()
+        get() = type == BackupPayloadType.RECIPE &&
+            recipes.size == 1 &&
+            barIngredients.isEmpty() &&
+            barShelves.isEmpty()
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -72,7 +82,8 @@ data class ImportPreview(
     val newRecipeCount: Int,
     val matchingRecipeCount: Int,
     val totalInventoryCount: Int,
-    val onHandInventoryCount: Int
+    val onHandInventoryCount: Int,
+    val shelfCount: Int = 0
 )
 
 data class ImportResult(
@@ -80,6 +91,7 @@ data class ImportResult(
     val updatedRecipes: Int,
     val totalInventoryRestored: Int,
     val onHandRestored: Int,
+    val shelvesRestored: Int = 0,
     val singleImportedCocktailId: Long? = null
 )
 

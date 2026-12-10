@@ -3,8 +3,10 @@ package com.example.cocktailmanager.ui.explore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.CocktailMatch
 import com.example.cocktailmanager.domain.model.CocktailMatcher
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +22,8 @@ sealed interface ExploreFilter {
 }
 
 data class ExploreUiState(
+    val activeShelf: BarShelf? = null,
+    val shelfCount: Int = 1,
     val searchQuery: String = "",
     val selectedFilter: ExploreFilter = ExploreFilter.All,
     val availableSpirits: List<String> = emptyList(),
@@ -28,7 +32,10 @@ data class ExploreUiState(
     val onHandIngredientCount: Int = 0,
     val readyToMakeCount: Int = 0,
     val isLoading: Boolean = true
-)
+) {
+    val activeShelfName: String
+        get() = activeShelf?.name ?: DEFAULT_BAR_SHELF_NAME
+}
 
 class ExploreViewModel(
     private val repository: CocktailRepository
@@ -40,9 +47,11 @@ class ExploreViewModel(
     val uiState: StateFlow<ExploreUiState> = combine(
         repository.observeAllCocktails(),
         repository.observeAllIngredients(),
+        repository.observeBarShelves(),
         searchQuery,
         selectedFilter
-    ) { cocktails, ingredients, query, filter ->
+    ) { cocktails, ingredients, shelves, query, filter ->
+        val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
         val allMatches = cocktails.map { CocktailMatcher.evaluate(it) }
         val onHandCount = ingredients.count { it.isOnHand }
         val readyCount = allMatches.count { it.canMake }
@@ -72,6 +81,8 @@ class ExploreViewModel(
         }
 
         ExploreUiState(
+            activeShelf = activeShelf,
+            shelfCount = shelves.size.coerceAtLeast(1),
             searchQuery = query,
             selectedFilter = filter,
             availableSpirits = spirits,

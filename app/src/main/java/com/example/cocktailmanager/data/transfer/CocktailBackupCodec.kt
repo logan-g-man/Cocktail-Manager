@@ -17,6 +17,7 @@ object CocktailBackupCodec {
     private const val KEY_EXPORTED_AT = "exportedAt"
     private const val KEY_RECIPES = "recipes"
     private const val KEY_BAR_INGREDIENTS = "barIngredients"
+    private const val KEY_BAR_SHELVES = "barShelves"
 
     private const val KEY_NAME = "name"
     private const val KEY_DESCRIPTION = "description"
@@ -32,9 +33,12 @@ object CocktailBackupCodec {
     private const val KEY_AMOUNT = "amount"
     private const val KEY_IS_OPTIONAL = "isOptional"
     private const val KEY_IS_ON_HAND = "isOnHand"
+    private const val KEY_IS_ACTIVE = "isActive"
+    private const val KEY_ON_HAND_INGREDIENTS = "onHandIngredients"
 
     private const val MAX_RECIPES = 2_000
     private const val MAX_BAR_INGREDIENTS = 5_000
+    private const val MAX_BAR_SHELVES = 200
     private const val MAX_INGREDIENTS_PER_RECIPE = 100
     private const val MAX_INSTRUCTIONS_PER_RECIPE = 100
     private const val MAX_SHORT_TEXT_LENGTH = 200
@@ -43,6 +47,7 @@ object CocktailBackupCodec {
     fun encodeFullBackup(
         cocktails: List<Cocktail>,
         ingredients: List<Ingredient>,
+        barShelves: List<BarShelfExportItem> = emptyList(),
         exportedAt: Long = System.currentTimeMillis()
     ): String {
         val payload = CocktailBackupPayload(
@@ -50,7 +55,8 @@ object CocktailBackupCodec {
             type = BackupPayloadType.BACKUP,
             exportedAt = exportedAt,
             recipes = cocktails.map { it.toExportItem(includeFavorite = true) },
-            barIngredients = ingredients.map { it.toExportItem() }
+            barIngredients = ingredients.map { it.toExportItem() },
+            barShelves = barShelves
         )
         return encodePayload(payload)
     }
@@ -64,7 +70,8 @@ object CocktailBackupCodec {
             type = BackupPayloadType.RECIPE,
             exportedAt = exportedAt,
             recipes = listOf(cocktail.toExportItem(includeFavorite = false)),
-            barIngredients = emptyList()
+            barIngredients = emptyList(),
+            barShelves = emptyList()
         )
         return encodePayload(payload)
     }
@@ -93,6 +100,22 @@ object CocktailBackupCodec {
                     )
                 }
                 put(KEY_BAR_INGREDIENTS, barArray)
+            }
+
+            if (payload.barShelves.isNotEmpty()) {
+                val shelvesArray = JSONArray()
+                payload.barShelves.forEach { shelf ->
+                    val onHandArray = JSONArray()
+                    shelf.onHandIngredients.forEach { onHandArray.put(it) }
+                    shelvesArray.put(
+                        JSONObject().apply {
+                            put(KEY_NAME, shelf.name)
+                            put(KEY_IS_ACTIVE, shelf.isActive)
+                            put(KEY_ON_HAND_INGREDIENTS, onHandArray)
+                        }
+                    )
+                }
+                put(KEY_BAR_SHELVES, shelvesArray)
             }
         }
         return root.toString(2)
@@ -176,7 +199,44 @@ object CocktailBackupCodec {
                 }
             }
 
-            if (recipes.isEmpty() && barIngredients.isEmpty()) {
+            val shelvesArray = root.optJSONArray(KEY_BAR_SHELVES)
+            if (shelvesArray != null && shelvesArray.length() > MAX_BAR_SHELVES) {
+                return Result.failure(
+                    IllegalArgumentException("Backup contains too many bar shelves to import.")
+                )
+            }
+            val barShelves = buildList {
+                if (shelvesArray != null) {
+                    for (i in 0 until shelvesArray.length()) {
+                        val obj = shelvesArray.optJSONObject(i) ?: continue
+                        val name = sanitizeText(obj.optString(KEY_NAME, ""), MAX_SHORT_TEXT_LENGTH)
+                        if (name.isEmpty()) continue
+                        val isActive = obj.optBoolean(KEY_IS_ACTIVE, false)
+                        val onHandArray = obj.optJSONArray(KEY_ON_HAND_INGREDIENTS)
+                        val onHandNames = buildList {
+                            if (onHandArray != null) {
+                                val limit = minOf(onHandArray.length(), MAX_BAR_INGREDIENTS)
+                                for (j in 0 until limit) {
+                                    val ingName = sanitizeText(
+                                        onHandArray.optString(j, ""),
+                                        MAX_SHORT_TEXT_LENGTH
+                                    )
+                                    if (ingName.isNotEmpty()) add(ingName)
+                                }
+                            }
+                        }
+                        add(
+                            BarShelfExportItem(
+                                name = name,
+                                isActive = isActive,
+                                onHandIngredients = onHandNames
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (recipes.isEmpty() && barIngredients.isEmpty() && barShelves.isEmpty()) {
                 return Result.failure(
                     IllegalArgumentException("No recipes or bar ingredients were found in this file.")
                 )
@@ -188,7 +248,8 @@ object CocktailBackupCodec {
                     type = type,
                     exportedAt = exportedAt,
                     recipes = recipes,
-                    barIngredients = barIngredients
+                    barIngredients = barIngredients,
+                    barShelves = barShelves
                 )
             )
         } catch (_: JSONException) {

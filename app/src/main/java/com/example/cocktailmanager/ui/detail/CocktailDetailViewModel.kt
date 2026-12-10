@@ -3,8 +3,10 @@ package com.example.cocktailmanager.ui.detail
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.CocktailMatch
 import com.example.cocktailmanager.domain.model.CocktailMatcher
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,11 +16,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class CocktailDetailUiState(
+    val activeShelf: BarShelf? = null,
+    val shelfCount: Int = 1,
     val match: CocktailMatch? = null,
     val usedIngredientIds: Set<Long> = emptySet(),
     val highlightMissingIngredients: Boolean = false,
     val isLoading: Boolean = true
-)
+) {
+    val activeShelfName: String
+        get() = activeShelf?.name ?: DEFAULT_BAR_SHELF_NAME
+}
 
 class CocktailDetailViewModel(
     private val cocktailId: Long,
@@ -30,13 +37,17 @@ class CocktailDetailViewModel(
 
     val uiState: StateFlow<CocktailDetailUiState> = combine(
         repository.observeCocktail(cocktailId),
+        repository.observeBarShelves(),
         usedIngredientIds,
         highlightMissingIngredients
-    ) { cocktail, usedIds, highlightMissing ->
+    ) { cocktail, shelves, usedIds, highlightMissing ->
+        val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
         val match = cocktail?.let { CocktailMatcher.evaluate(it) }
         val validIds = cocktail?.ingredients?.map { it.ingredient.id }?.toSet().orEmpty()
         val hasMissing = (match?.missingCount ?: 0) > 0
         CocktailDetailUiState(
+            activeShelf = activeShelf,
+            shelfCount = shelves.size.coerceAtLeast(1),
             match = match,
             usedIngredientIds = usedIds.intersect(validIds),
             highlightMissingIngredients = highlightMissing && hasMissing,

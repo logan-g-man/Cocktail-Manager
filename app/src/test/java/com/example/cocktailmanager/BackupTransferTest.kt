@@ -3,8 +3,10 @@ package com.example.cocktailmanager
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
 import com.example.cocktailmanager.data.transfer.BarIngredientExportItem
+import com.example.cocktailmanager.data.transfer.BarShelfExportItem
 import com.example.cocktailmanager.data.transfer.CocktailBackupCodec
 import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
 import com.example.cocktailmanager.data.transfer.ImportMode
@@ -14,11 +16,13 @@ import com.example.cocktailmanager.data.transfer.RecipeTextFormatter
 import com.example.cocktailmanager.data.transfer.ShareFileHelper
 import com.example.cocktailmanager.data.transfer.toDraft
 import com.example.cocktailmanager.data.transfer.toExportItem
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
@@ -401,13 +405,97 @@ class BackupTransferTest {
             )
         )
     )
+    @Test
+    fun `full backup codec v2 round trips multiple bar shelves and active flag`() {
+        val negroni = sampleNegroni(isFavorite = true)
+        val ingredients = listOf(
+            Ingredient(1L, "Gin", IngredientCategory.SPIRITS, isOnHand = true),
+            Ingredient(2L, "Campari", IngredientCategory.LIQUEURS, isOnHand = false),
+            Ingredient(3L, "Mezcal", IngredientCategory.SPIRITS, isOnHand = false)
+        )
+        val shelves = listOf(
+            BarShelfExportItem(
+                name = "My Bar",
+                isActive = true,
+                onHandIngredients = listOf("Gin")
+            ),
+            BarShelfExportItem(
+                name = "Cabin",
+                isActive = false,
+                onHandIngredients = listOf("Campari", "Mezcal")
+            )
+        )
+
+        val json = CocktailBackupCodec.encodeFullBackup(
+            cocktails = listOf(negroni),
+            ingredients = ingredients,
+            barShelves = shelves,
+            exportedAt = 999L
+        )
+        val decoded = CocktailBackupCodec.decode(json).getOrThrow()
+
+        assertEquals(2, decoded.schemaVersion)
+        assertEquals(2, decoded.barShelves.size)
+        assertEquals("My Bar", decoded.barShelves[0].name)
+        assertTrue(decoded.barShelves[0].isActive)
+        assertEquals(listOf("Gin"), decoded.barShelves[0].onHandIngredients)
+        assertEquals("Cabin", decoded.barShelves[1].name)
+        assertFalse(decoded.barShelves[1].isActive)
+        assertEquals(listOf("Campari", "Mezcal"), decoded.barShelves[1].onHandIngredients)
+    }
+
+    @Test
+    fun `legacy v1 backup json without barShelves still decodes cleanly`() {
+        val v1Json = """
+            {
+              "schemaVersion": 1,
+              "type": "backup",
+              "exportedAt": 12345,
+              "recipes": [],
+              "barIngredients": [
+                { "name": "Gin", "category": "SPIRITS", "isOnHand": true },
+                { "name": "Campari", "category": "LIQUEURS", "isOnHand": false }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = CocktailBackupCodec.decode(v1Json).getOrThrow()
+        assertEquals(1, decoded.schemaVersion)
+        assertTrue(decoded.barShelves.isEmpty())
+        assertEquals(2, decoded.barIngredients.size)
+        assertTrue(decoded.barIngredients.first { it.name == "Gin" }.isOnHand)
+    }
 }
 
 private class InMemoryTransferRepository : CocktailRepository {
     private var nextIngredientId = 1L
     private var nextCocktailId = 1L
+    private var nextShelfId = 2L
+    private val shelvesFlow = MutableStateFlow(
+        listOf(BarShelf(id = 1L, name = DEFAULT_BAR_SHELF_NAME, isActive = true, onHandCount = 0))
+    )
     private val ingredientsFlow = MutableStateFlow<List<Ingredient>>(emptyList())
     private val cocktailsFlow = MutableStateFlow<List<Cocktail>>(emptyList())
+
+    override fun observeBarShelves(): Flow<List<BarShelf>> = shelvesFlow
+    override fun observeActiveShelf(): Flow<BarShelf?> = shelvesFlow.map { it.firstOrNull { s -> s.isActive } }
+    override suspend fun setActiveShelf(shelfId: Long) {
+        shelvesFlow.value = shelvesFlow.value.map { it.copy(isActive = it.id == shelfId) }
+    }
+    override suspend fun createShelf(
+        name: String,
+        copyFromShelfId: Long?,
+        activate: Boolean
+    ): ShelfOperationResult {
+        val id = nextShelfId++
+        shelvesFlow.value = shelvesFlow.value.map { if (activate) it.copy(isActive = false) else it } +
+            BarShelf(id = id, name = name.trim(), isActive = activate)
+        return ShelfOperationResult.Success(id)
+    }
+    override suspend fun renameShelf(shelfId: Long, newName: String): ShelfOperationResult =
+        ShelfOperationResult.Success(shelfId)
+    override suspend fun deleteShelf(shelfId: Long): ShelfOperationResult =
+        ShelfOperationResult.Success(shelfId)
 
     override fun observeAllCocktails(): Flow<List<Cocktail>> = cocktailsFlow
     override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> =
@@ -597,7 +685,14 @@ private class InMemoryTransferRepository : CocktailRepository {
                 }
             }
         }
-        return ImportResult(added, updated, inv, onHand, singleId)
+        return ImportResult(
+            addedRecipes = added,
+            updatedRecipes = updated,
+            totalInventoryRestored = inv,
+            onHandRestored = onHand,
+            shelvesRestored = payload.barShelves.size,
+            singleImportedCocktailId = singleId
+        )
     }
 
     override suspend fun seedIfEmpty() = Unit

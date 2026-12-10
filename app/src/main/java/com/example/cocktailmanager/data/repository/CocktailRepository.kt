@@ -5,23 +5,30 @@ import androidx.core.content.edit
 import androidx.room.withTransaction
 import com.example.cocktailmanager.data.local.CocktailDatabase
 import com.example.cocktailmanager.data.local.SeedData
+import com.example.cocktailmanager.data.local.entity.BarShelfEntity
+import com.example.cocktailmanager.data.local.entity.BarShelfIngredientCrossRef
 import com.example.cocktailmanager.data.local.entity.CocktailEntity
 import com.example.cocktailmanager.data.local.entity.CocktailIngredientCrossRef
 import com.example.cocktailmanager.data.local.entity.IngredientEntity
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.local.entity.toDomain
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
+import com.example.cocktailmanager.data.transfer.BarShelfExportItem
 import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
 import com.example.cocktailmanager.data.transfer.ImportMode
 import com.example.cocktailmanager.data.transfer.ImportPreview
 import com.example.cocktailmanager.data.transfer.ImportResult
 import com.example.cocktailmanager.data.transfer.toDraft
 import com.example.cocktailmanager.data.transfer.toExportItem
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailDraft
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,7 +39,25 @@ sealed interface IngredientOperationResult {
     data class Invalid(val message: String) : IngredientOperationResult
 }
 
+sealed interface ShelfOperationResult {
+    data class Success(val shelfId: Long) : ShelfOperationResult
+    data class DuplicateName(val existingName: String) : ShelfOperationResult
+    data object CannotDeleteLastShelf : ShelfOperationResult
+    data class Invalid(val message: String) : ShelfOperationResult
+}
+
 interface CocktailRepository {
+    fun observeBarShelves(): Flow<List<BarShelf>>
+    fun observeActiveShelf(): Flow<BarShelf?>
+    suspend fun setActiveShelf(shelfId: Long)
+    suspend fun createShelf(
+        name: String,
+        copyFromShelfId: Long? = null,
+        activate: Boolean = true
+    ): ShelfOperationResult
+    suspend fun renameShelf(shelfId: Long, newName: String): ShelfOperationResult
+    suspend fun deleteShelf(shelfId: Long): ShelfOperationResult
+
     fun observeAllCocktails(): Flow<List<Cocktail>>
     fun observeCocktail(cocktailId: Long): Flow<Cocktail?>
     fun observeAllIngredients(): Flow<List<Ingredient>>
@@ -70,30 +95,172 @@ class RoomCocktailRepository(
 
     private val cocktailDao = database.cocktailDao()
     private val ingredientDao = database.ingredientDao()
+    private val barShelfDao = database.barShelfDao()
     private val seedMutex = Mutex()
 
-    override fun observeAllCocktails(): Flow<List<Cocktail>> =
-        cocktailDao.observeAllCocktails().map { list -> list.map { it.toDomain() } }
+    override fun observeBarShelves(): Flow<List<BarShelf>> =
+        barShelfDao.observeAllShelvesWithCount().map { list -> list.map { it.toDomain() } }
 
-    override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> =
-        cocktailDao.observeCocktailById(cocktailId).map { it?.toDomain() }
+    override fun observeActiveShelf(): Flow<BarShelf?> =
+        barShelfDao.observeActiveShelfWithCount().map { it?.toDomain() }
 
-    override fun observeAllIngredients(): Flow<List<Ingredient>> =
-        ingredientDao.observeAllIngredients().map { list -> list.map { it.toDomain() } }
+    override suspend fun setActiveShelf(shelfId: Long) {
+        database.withTransaction {
+            val target = barShelfDao.findById(shelfId) ?: return@withTransaction
+            if (target.isActive) return@withTransaction
+            barShelfDao.clearActiveFlags()
+            barShelfDao.setActiveFlag(shelfId)
+        }
+    }
 
-    override suspend fun getCocktail(cocktailId: Long): Cocktail? =
-        cocktailDao.getCocktailById(cocktailId)?.toDomain()
+    override suspend fun createShelf(
+        name: String,
+        copyFromShelfId: Long?,
+        activate: Boolean
+    ): ShelfOperationResult {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) {
+            return ShelfOperationResult.Invalid("Shelf name cannot be blank")
+        }
+        val normalized = normalizeIngredientName(cleaned)
+        return database.withTransaction {
+            val existing = barShelfDao.findByNormalizedName(normalized)
+            if (existing != null) {
+                return@withTransaction ShelfOperationResult.DuplicateName(existing.name)
+            }
+            val nextSortOrder = barShelfDao.getMaxSortOrder() + 1
+            if (activate) {
+                barShelfDao.clearActiveFlags()
+            }
+            val shouldBeActive = activate || barShelfDao.getActiveShelf() == null
+            val shelfId = barShelfDao.insertShelf(
+                BarShelfEntity(
+                    name = cleaned,
+                    normalizedName = normalized,
+                    sortOrder = nextSortOrder,
+                    isActive = shouldBeActive
+                )
+            )
+            if (shelfId == -1L) {
+                val collision = barShelfDao.findByNormalizedName(normalized)
+                return@withTransaction if (collision != null) {
+                    ShelfOperationResult.DuplicateName(collision.name)
+                } else {
+                    ShelfOperationResult.Invalid("Unable to create shelf")
+                }
+            }
+            if (copyFromShelfId != null && barShelfDao.findById(copyFromShelfId) != null) {
+                barShelfDao.copyShelfIngredients(
+                    sourceShelfId = copyFromShelfId,
+                    targetShelfId = shelfId
+                )
+            }
+            ShelfOperationResult.Success(shelfId)
+        }
+    }
+
+    override suspend fun renameShelf(shelfId: Long, newName: String): ShelfOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) {
+            return ShelfOperationResult.Invalid("Shelf name cannot be blank")
+        }
+        val normalized = normalizeIngredientName(cleaned)
+        return database.withTransaction {
+            barShelfDao.findById(shelfId)
+                ?: return@withTransaction ShelfOperationResult.Invalid("Shelf not found")
+            val collision = barShelfDao.findByNormalizedName(normalized)
+            if (collision != null && collision.id != shelfId) {
+                return@withTransaction ShelfOperationResult.DuplicateName(collision.name)
+            }
+            barShelfDao.updateShelfName(
+                shelfId = shelfId,
+                name = cleaned,
+                normalizedName = normalized
+            )
+            ShelfOperationResult.Success(shelfId)
+        }
+    }
+
+    override suspend fun deleteShelf(shelfId: Long): ShelfOperationResult {
+        val result = database.withTransaction {
+            val shelves = barShelfDao.getAllShelves()
+            val target = shelves.find { it.id == shelfId }
+                ?: return@withTransaction ShelfOperationResult.Invalid("Shelf not found")
+            if (shelves.size <= 1) {
+                return@withTransaction ShelfOperationResult.CannotDeleteLastShelf
+            }
+            barShelfDao.deleteShelfById(shelfId)
+            if (target.isActive) {
+                val fallback = shelves.first { it.id != shelfId }
+                barShelfDao.clearActiveFlags()
+                barShelfDao.setActiveFlag(fallback.id)
+            }
+            ShelfOperationResult.Success(shelfId)
+        }
+        if (result is ShelfOperationResult.Success && preferences != null) {
+            ShoppingPreferences.clearShelf(preferences, shelfId)
+        }
+        return result
+    }
+
+    override fun observeAllCocktails(): Flow<List<Cocktail>> = combine(
+        cocktailDao.observeAllCocktails(),
+        barShelfDao.observeActiveShelfIngredientIds()
+    ) { cocktails, activeOnHandIds ->
+        val onHandSet = activeOnHandIds.toHashSet()
+        cocktails.map { it.toDomain(onHandSet) }
+    }
+
+    override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> = combine(
+        cocktailDao.observeCocktailById(cocktailId),
+        barShelfDao.observeActiveShelfIngredientIds()
+    ) { cocktail, activeOnHandIds ->
+        val onHandSet = activeOnHandIds.toHashSet()
+        cocktail?.toDomain(onHandSet)
+    }
+
+    override fun observeAllIngredients(): Flow<List<Ingredient>> = combine(
+        ingredientDao.observeAllIngredients(),
+        barShelfDao.observeActiveShelfIngredientIds()
+    ) { ingredients, activeOnHandIds ->
+        val onHandSet = activeOnHandIds.toHashSet()
+        ingredients.map { it.toDomain(isOnHandOverride = it.id in onHandSet) }
+    }
+
+    override suspend fun getCocktail(cocktailId: Long): Cocktail? {
+        val entity = cocktailDao.getCocktailById(cocktailId) ?: return null
+        val onHandSet = barShelfDao.getActiveShelfIngredientIds().toHashSet()
+        return entity.toDomain(onHandSet)
+    }
 
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) {
         cocktailDao.setFavorite(cocktailId, isFavorite)
     }
 
     override suspend fun setIngredientOnHand(ingredientId: Long, isOnHand: Boolean) {
-        ingredientDao.setOnHand(ingredientId, isOnHand)
+        database.withTransaction {
+            val activeShelfId = ensureActiveShelfIdInTransaction()
+            if (isOnHand) {
+                barShelfDao.insertShelfIngredient(
+                    BarShelfIngredientCrossRef(
+                        shelfId = activeShelfId,
+                        ingredientId = ingredientId
+                    )
+                )
+            } else {
+                barShelfDao.deleteShelfIngredient(
+                    shelfId = activeShelfId,
+                    ingredientId = ingredientId
+                )
+            }
+        }
     }
 
     override suspend fun clearAllOnHandIngredients() {
-        ingredientDao.clearAllOnHand()
+        database.withTransaction {
+            val activeShelfId = ensureActiveShelfIdInTransaction()
+            barShelfDao.clearShelfIngredients(activeShelfId)
+        }
     }
 
     override suspend fun addIngredient(
@@ -104,26 +271,36 @@ class RoomCocktailRepository(
         val cleaned = name.trim()
         require(cleaned.isNotEmpty()) { "Ingredient name cannot be blank" }
         val normalized = normalizeIngredientName(cleaned)
-        val existing = ingredientDao.findByNormalizedName(normalized)
-        if (existing != null) {
-            if (isOnHand && !existing.isOnHand) {
-                ingredientDao.setOnHand(existing.id, true)
+        return database.withTransaction {
+            val existing = ingredientDao.findByNormalizedName(normalized)
+            val ingredientId = if (existing != null) {
+                existing.id
+            } else {
+                val insertedId = ingredientDao.insertIngredient(
+                    IngredientEntity(
+                        name = cleaned,
+                        normalizedName = normalized,
+                        category = category,
+                        isOnHand = false
+                    )
+                )
+                if (insertedId != -1L) {
+                    insertedId
+                } else {
+                    ingredientDao.findByNormalizedName(normalized)?.id
+                        ?: error("Failed to resolve ingredient $cleaned")
+                }
             }
-            return existing.id
-        }
-        val insertedId = ingredientDao.insertIngredient(
-            IngredientEntity(
-                name = cleaned,
-                normalizedName = normalized,
-                category = category,
-                isOnHand = isOnHand
-            )
-        )
-        return if (insertedId != -1L) {
-            insertedId
-        } else {
-            ingredientDao.findByNormalizedName(normalized)?.id
-                ?: error("Failed to resolve ingredient $cleaned")
+            if (isOnHand) {
+                val activeShelfId = ensureActiveShelfIdInTransaction()
+                barShelfDao.insertShelfIngredient(
+                    BarShelfIngredientCrossRef(
+                        shelfId = activeShelfId,
+                        ingredientId = ingredientId
+                    )
+                )
+            }
+            ingredientId
         }
     }
 
@@ -143,7 +320,10 @@ class RoomCocktailRepository(
             val targetCategory = newCategory ?: current.category
             val collision = ingredientDao.findByNormalizedName(newNormalized)
             if (collision != null && collision.id != ingredientId) {
-                return@withTransaction IngredientOperationResult.DuplicateName(collision.toDomain())
+                val activeOnHandIds = barShelfDao.getActiveShelfIngredientIds().toHashSet()
+                return@withTransaction IngredientOperationResult.DuplicateName(
+                    collision.toDomain(isOnHandOverride = collision.id in activeOnHandIds)
+                )
             }
 
             val oldNormalized = current.normalizedName
@@ -209,8 +389,17 @@ class RoomCocktailRepository(
             val target = ingredientDao.findById(targetIngredientId)
                 ?: return@withTransaction IngredientOperationResult.Invalid("Target ingredient not found")
 
-            if (source.isOnHand && !target.isOnHand) {
-                ingredientDao.setOnHand(target.id, true)
+            // Preserve on-hand state across EVERY shelf where the source ingredient was stocked
+            val sourceShelfIds = barShelfDao.getShelfIdsForIngredient(source.id)
+            if (sourceShelfIds.isNotEmpty()) {
+                barShelfDao.insertShelfIngredients(
+                    sourceShelfIds.map { shelfId ->
+                        BarShelfIngredientCrossRef(
+                            shelfId = shelfId,
+                            ingredientId = target.id
+                        )
+                    }
+                )
             }
 
             val sourceRefs = cocktailDao.getCrossRefsForIngredient(source.id)
@@ -272,17 +461,33 @@ class RoomCocktailRepository(
 
     override suspend fun exportFullBackup(): CocktailBackupPayload {
         return database.withTransaction {
+            ensureActiveShelfIdInTransaction()
+            val activeOnHandIds = barShelfDao.getActiveShelfIngredientIds().toHashSet()
             val cocktails = cocktailDao.getAllCocktailsWithIngredients()
-                .map { it.toDomain() }
+                .map { it.toDomain(activeOnHandIds) }
                 .sortedBy { it.name.lowercase() }
-            val ingredients = ingredientDao.getAllIngredients()
-                .map { it.toDomain() }
+            val ingredientEntities = ingredientDao.getAllIngredients()
+            val ingredientNameById = ingredientEntities.associate { it.id to it.name }
+            val ingredients = ingredientEntities.map {
+                it.toDomain(isOnHandOverride = it.id in activeOnHandIds)
+            }
+            val shelves = barShelfDao.getAllShelves().map { shelf ->
+                val onHandNames = barShelfDao.getIngredientIdsForShelf(shelf.id)
+                    .mapNotNull { ingredientNameById[it] }
+                    .sortedBy { it.lowercase() }
+                BarShelfExportItem(
+                    name = shelf.name,
+                    isActive = shelf.isActive,
+                    onHandIngredients = onHandNames
+                )
+            }
             CocktailBackupPayload(
                 schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
                 type = BackupPayloadType.BACKUP,
                 exportedAt = System.currentTimeMillis(),
                 recipes = cocktails.map { it.toExportItem(includeFavorite = true) },
-                barIngredients = ingredients.map { it.toExportItem() }
+                barIngredients = ingredients.map { it.toExportItem() },
+                barShelves = shelves
             )
         }
     }
@@ -299,12 +504,20 @@ class RoomCocktailRepository(
             if (key.isEmpty() || !seenInPayload.add(key)) return@forEach
             if (key in existingNames) matchingCount++ else newCount++
         }
+        val onHandCount = if (payload.barShelves.isNotEmpty()) {
+            val activeShelf = payload.barShelves.firstOrNull { it.isActive }
+                ?: payload.barShelves.first()
+            activeShelf.onHandIngredients.map { normalizeIngredientName(it) }.toSet().size
+        } else {
+            payload.barIngredients.count { it.isOnHand }
+        }
         return ImportPreview(
             payload = payload,
             newRecipeCount = newCount,
             matchingRecipeCount = matchingCount,
             totalInventoryCount = payload.barIngredients.size,
-            onHandInventoryCount = payload.barIngredients.count { it.isOnHand }
+            onHandInventoryCount = onHandCount,
+            shelfCount = payload.barShelves.size
         )
     }
 
@@ -317,17 +530,30 @@ class RoomCocktailRepository(
             var updatedRecipes = 0
             var totalInventoryRestored = 0
             var onHandRestored = 0
+            var shelvesRestored = 0
             var singleImportedId: Long? = null
 
             val isFullBackup = payload.type == BackupPayloadType.BACKUP
 
             when (mode) {
                 ImportMode.REPLACE_ALL -> {
-                    require(payload.recipes.isNotEmpty() || payload.barIngredients.isNotEmpty()) {
+                    require(
+                        payload.recipes.isNotEmpty() ||
+                            payload.barIngredients.isNotEmpty() ||
+                            payload.barShelves.isNotEmpty()
+                    ) {
                         "Cannot replace data with an empty backup"
                     }
+                    val oldShelfIds = barShelfDao.getAllShelves().map { it.id }
                     cocktailDao.deleteAllCocktails()
+                    barShelfDao.deleteAllShelves()
                     ingredientDao.deleteAllIngredients()
+                    if (preferences != null) {
+                        oldShelfIds.forEach { ShoppingPreferences.clearShelf(preferences, it) }
+                    }
+
+                    val ingredientIdByNormalized = mutableMapOf<String, Long>()
+                    val legacyOnHandIds = mutableListOf<Long>()
 
                     val seenIngredients = mutableSetOf<String>()
                     payload.barIngredients.forEach { item ->
@@ -335,16 +561,19 @@ class RoomCocktailRepository(
                         if (cleaned.isEmpty()) return@forEach
                         val normalized = normalizeIngredientName(cleaned)
                         if (!seenIngredients.add(normalized)) return@forEach
-                        ingredientDao.insertIngredient(
+                        val id = ingredientDao.insertIngredient(
                             IngredientEntity(
                                 name = cleaned,
                                 normalizedName = normalized,
                                 category = item.category,
-                                isOnHand = item.isOnHand
+                                isOnHand = false
                             )
                         )
+                        if (id != -1L) {
+                            ingredientIdByNormalized[normalized] = id
+                            if (item.isOnHand) legacyOnHandIds.add(id)
+                        }
                         totalInventoryRestored++
-                        if (item.isOnHand) onHandRestored++
                     }
 
                     payload.recipes.forEach { recipe ->
@@ -359,6 +588,75 @@ class RoomCocktailRepository(
                         if (payload.recipes.size == 1) singleImportedId = savedId
                     }
 
+                    // Ensure map has any ingredients created via recipes
+                    ingredientDao.getAllIngredients().forEach {
+                        ingredientIdByNormalized[it.normalizedName] = it.id
+                    }
+
+                    if (payload.barShelves.isNotEmpty()) {
+                        val seenShelves = mutableSetOf<String>()
+                        val normalizedShelves = payload.barShelves.mapNotNull { shelf ->
+                            val cleaned = shelf.name.trim()
+                            if (cleaned.isEmpty()) return@mapNotNull null
+                            val norm = normalizeIngredientName(cleaned)
+                            if (!seenShelves.add(norm)) return@mapNotNull null
+                            shelf.copy(name = cleaned)
+                        }
+                        val activeIndex = normalizedShelves.indexOfFirst { it.isActive }
+                            .takeIf { it >= 0 } ?: 0
+                        normalizedShelves.forEachIndexed { index, shelf ->
+                            val isActive = index == activeIndex
+                            val shelfId = barShelfDao.insertShelf(
+                                BarShelfEntity(
+                                    name = shelf.name,
+                                    normalizedName = normalizeIngredientName(shelf.name),
+                                    sortOrder = index,
+                                    isActive = isActive
+                                )
+                            )
+                            if (shelfId != -1L) {
+                                shelvesRestored++
+                                val refs = shelf.onHandIngredients
+                                    .mapNotNull { rawName ->
+                                        val cleaned = rawName.trim()
+                                        if (cleaned.isEmpty()) return@mapNotNull null
+                                        val norm = normalizeIngredientName(cleaned)
+                                        val ingId = ingredientIdByNormalized[norm]
+                                            ?: getOrInsertIngredient(cleaned, IngredientCategory.SPIRITS).also {
+                                                ingredientIdByNormalized[norm] = it
+                                            }
+                                        BarShelfIngredientCrossRef(
+                                            shelfId = shelfId,
+                                            ingredientId = ingId
+                                        )
+                                    }
+                                    .distinctBy { it.ingredientId }
+                                if (refs.isNotEmpty()) {
+                                    barShelfDao.insertShelfIngredients(refs)
+                                }
+                                if (isActive) {
+                                    onHandRestored = refs.size
+                                }
+                            }
+                        }
+                    } else {
+                        val defaultShelfId = ensureActiveShelfIdInTransaction()
+                        shelvesRestored = 1
+                        if (legacyOnHandIds.isNotEmpty()) {
+                            barShelfDao.insertShelfIngredients(
+                                legacyOnHandIds.map { ingId ->
+                                    BarShelfIngredientCrossRef(
+                                        shelfId = defaultShelfId,
+                                        ingredientId = ingId
+                                    )
+                                }
+                            )
+                        }
+                        onHandRestored = legacyOnHandIds.size
+                    }
+
+                    ensureActiveShelfIdInTransaction()
+
                     if (payload.recipes.isNotEmpty()) {
                         preferences?.edit {
                             putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION)
@@ -367,33 +665,50 @@ class RoomCocktailRepository(
                 }
 
                 ImportMode.MERGE_UPDATE -> {
+                    val activeShelfId = ensureActiveShelfIdInTransaction()
                     val seenIngredients = mutableSetOf<String>()
+                    val ingredientIdByNormalized = ingredientDao.getAllIngredients()
+                        .associate { it.normalizedName to it.id }
+                        .toMutableMap()
+
                     payload.barIngredients.forEach { item ->
                         val cleaned = item.name.trim()
                         if (cleaned.isEmpty()) return@forEach
                         val normalized = normalizeIngredientName(cleaned)
                         if (!seenIngredients.add(normalized)) return@forEach
                         val existing = ingredientDao.findByNormalizedName(normalized)
-                        if (existing != null) {
+                        val ingredientId = if (existing != null) {
                             ingredientDao.updateIngredient(
                                 ingredientId = existing.id,
                                 name = existing.name,
                                 normalizedName = normalized,
                                 category = item.category
                             )
-                            ingredientDao.setOnHand(existing.id, item.isOnHand)
+                            existing.id
                         } else {
-                            ingredientDao.insertIngredient(
+                            val inserted = ingredientDao.insertIngredient(
                                 IngredientEntity(
                                     name = cleaned,
                                     normalizedName = normalized,
                                     category = item.category,
-                                    isOnHand = item.isOnHand
+                                    isOnHand = false
                                 )
                             )
+                            if (inserted != -1L) inserted else ingredientDao.findByNormalizedName(normalized)?.id ?: return@forEach
+                        }
+                        ingredientIdByNormalized[normalized] = ingredientId
+                        // For legacy v1 backups without barShelves, update the currently active shelf
+                        if (payload.barShelves.isEmpty()) {
+                            if (item.isOnHand) {
+                                barShelfDao.insertShelfIngredient(
+                                    BarShelfIngredientCrossRef(activeShelfId, ingredientId)
+                                )
+                                onHandRestored++
+                            } else {
+                                barShelfDao.deleteShelfIngredient(activeShelfId, ingredientId)
+                            }
                         }
                         totalInventoryRestored++
-                        if (item.isOnHand) onHandRestored++
                     }
 
                     val existingByName = cocktailDao.getAllCocktailsWithIngredients()
@@ -437,9 +752,63 @@ class RoomCocktailRepository(
                         }
                         if (payload.recipes.size == 1) singleImportedId = savedId
                     }
+
+                    if (payload.barShelves.isNotEmpty()) {
+                        ingredientDao.getAllIngredients().forEach {
+                            ingredientIdByNormalized[it.normalizedName] = it.id
+                        }
+                        val seenShelves = mutableSetOf<String>()
+                        var nextSortOrder = barShelfDao.getMaxSortOrder() + 1
+                        payload.barShelves.forEach { shelf ->
+                            val cleaned = shelf.name.trim()
+                            if (cleaned.isEmpty()) return@forEach
+                            val norm = normalizeIngredientName(cleaned)
+                            if (!seenShelves.add(norm)) return@forEach
+
+                            val existingShelf = barShelfDao.findByNormalizedName(norm)
+                            val targetShelfId = if (existingShelf != null) {
+                                barShelfDao.clearShelfIngredients(existingShelf.id)
+                                existingShelf.id
+                            } else {
+                                val inserted = barShelfDao.insertShelf(
+                                    BarShelfEntity(
+                                        name = cleaned,
+                                        normalizedName = norm,
+                                        sortOrder = nextSortOrder++,
+                                        isActive = false
+                                    )
+                                )
+                                if (inserted != -1L) inserted else barShelfDao.findByNormalizedName(norm)?.id ?: return@forEach
+                            }
+                            shelvesRestored++
+
+                            val refs = shelf.onHandIngredients
+                                .mapNotNull { rawName ->
+                                    val ingName = rawName.trim()
+                                    if (ingName.isEmpty()) return@mapNotNull null
+                                    val ingNorm = normalizeIngredientName(ingName)
+                                    val ingId = ingredientIdByNormalized[ingNorm]
+                                        ?: getOrInsertIngredient(ingName, IngredientCategory.SPIRITS).also {
+                                            ingredientIdByNormalized[ingNorm] = it
+                                        }
+                                    BarShelfIngredientCrossRef(targetShelfId, ingId)
+                                }
+                                .distinctBy { it.ingredientId }
+                            if (refs.isNotEmpty()) {
+                                barShelfDao.insertShelfIngredients(refs)
+                            }
+                            if (shelf.isActive) {
+                                onHandRestored = refs.size
+                            }
+                        }
+                        if (onHandRestored == 0) {
+                            onHandRestored = barShelfDao.getActiveShelfIngredientIds().size
+                        }
+                    }
                 }
 
                 ImportMode.IMPORT_AS_COPY -> {
+                    val activeShelfId = ensureActiveShelfIdInTransaction()
                     val seenIngredients = mutableSetOf<String>()
                     payload.barIngredients.forEach { item ->
                         val cleaned = item.name.trim()
@@ -448,16 +817,21 @@ class RoomCocktailRepository(
                         if (!seenIngredients.add(normalized)) return@forEach
                         val existing = ingredientDao.findByNormalizedName(normalized)
                         if (existing == null) {
-                            ingredientDao.insertIngredient(
+                            val insertedId = ingredientDao.insertIngredient(
                                 IngredientEntity(
                                     name = cleaned,
                                     normalizedName = normalized,
                                     category = item.category,
-                                    isOnHand = item.isOnHand
+                                    isOnHand = false
                                 )
                             )
                             totalInventoryRestored++
-                            if (item.isOnHand) onHandRestored++
+                            if (item.isOnHand && insertedId != -1L) {
+                                barShelfDao.insertShelfIngredient(
+                                    BarShelfIngredientCrossRef(activeShelfId, insertedId)
+                                )
+                                onHandRestored++
+                            }
                         }
                     }
 
@@ -489,6 +863,7 @@ class RoomCocktailRepository(
                 updatedRecipes = updatedRecipes,
                 totalInventoryRestored = totalInventoryRestored,
                 onHandRestored = onHandRestored,
+                shelvesRestored = shelvesRestored,
                 singleImportedCocktailId = singleImportedId
             )
         }
@@ -510,9 +885,14 @@ class RoomCocktailRepository(
 
     override suspend fun seedIfEmpty() {
         seedMutex.withLock {
+            database.withTransaction {
+                ensureActiveShelfIdInTransaction()
+            }
+
             val existingCount = cocktailDao.countCocktails()
             if (existingCount == 0) {
                 database.withTransaction {
+                    ensureActiveShelfIdInTransaction()
                     if (cocktailDao.countCocktails() > 0) return@withTransaction
                     SeedData.initialRecipes.forEach { draft ->
                         saveCocktailInTransaction(draft)
@@ -540,6 +920,38 @@ class RoomCocktailRepository(
                 }
                 preferences?.edit { putInt(KEY_SEED_VERSION, SeedData.CURRENT_SEED_VERSION) }
             }
+        }
+    }
+
+    private suspend fun ensureActiveShelfIdInTransaction(): Long {
+        val active = barShelfDao.getActiveShelf()
+        if (active != null) return active.id
+
+        val all = barShelfDao.getAllShelves()
+        if (all.isNotEmpty()) {
+            val first = all.first()
+            barShelfDao.clearActiveFlags()
+            barShelfDao.setActiveFlag(first.id)
+            return first.id
+        }
+
+        val normalized = normalizeIngredientName(DEFAULT_BAR_SHELF_NAME)
+        val insertedId = barShelfDao.insertShelf(
+            BarShelfEntity(
+                name = DEFAULT_BAR_SHELF_NAME,
+                normalizedName = normalized,
+                sortOrder = 0,
+                isActive = true
+            )
+        )
+        return if (insertedId != -1L) {
+            insertedId
+        } else {
+            val existing = barShelfDao.findByNormalizedName(normalized)
+                ?: error("Failed to initialize default bar shelf")
+            barShelfDao.clearActiveFlags()
+            barShelfDao.setActiveFlag(existing.id)
+            existing.id
         }
     }
 

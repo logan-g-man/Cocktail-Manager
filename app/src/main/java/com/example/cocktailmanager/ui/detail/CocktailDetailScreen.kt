@@ -268,9 +268,13 @@ fun CocktailDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Ingredients",
+                                    text = if (uiState.shelfCount > 1) {
+                                        "Ingredients • ${uiState.activeShelfName}"
+                                    } else {
+                                        "Ingredients"
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

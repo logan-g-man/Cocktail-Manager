@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.ui.components.ActiveShelfPill
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
@@ -97,7 +98,8 @@ fun ShoppingScreen(
     onCocktailClick: (Long) -> Unit,
     onGoToMyBar: () -> Unit,
     onGoToCanMake: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -173,52 +175,62 @@ fun ShoppingScreen(
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    uiState.selectedCocktails.isEmpty() ->
-                                        "Plan your next bar run"
-                                    uiState.totalItemsToBuy == 0 ->
-                                        "Nothing new to buy!"
-                                    uiState.totalItemsToBuy == 1 ->
-                                        "1 new ingredient to buy"
-                                    else ->
-                                        "${uiState.totalItemsToBuy} new ingredients to buy"
-                                },
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = buildString {
-                                    append("${uiState.onHandIngredientCount} in My Bar")
-                                    if (uiState.selectedCocktails.isNotEmpty()) {
-                                        append(" • ${uiState.selectedCocktails.size} ")
-                                        append(
-                                            if (uiState.selectedCocktails.size == 1) {
-                                                "cocktail selected"
-                                            } else {
-                                                "cocktails selected"
-                                            }
-                                        )
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(onClick = onGoToMyBar) {
-                            Icon(
-                                imageVector = Icons.Rounded.Inventory2,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("My Bar")
+                        ActiveShelfPill(
+                            shelfName = uiState.activeShelfName,
+                            shelfCount = uiState.shelfCount,
+                            onClick = onOpenShelfSwitcher
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        uiState.selectedCocktails.isEmpty() ->
+                                            "Plan your next bar run"
+                                        uiState.totalItemsToBuy == 0 ->
+                                            "Nothing new to buy!"
+                                        uiState.totalItemsToBuy == 1 ->
+                                            "1 new ingredient to buy"
+                                        else ->
+                                            "${uiState.totalItemsToBuy} new ingredients to buy"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("${uiState.onHandIngredientCount} in ${uiState.activeShelfName}")
+                                        if (uiState.selectedCocktails.isNotEmpty()) {
+                                            append(" • ${uiState.selectedCocktails.size} ")
+                                            append(
+                                                if (uiState.selectedCocktails.size == 1) {
+                                                    "cocktail selected"
+                                                } else {
+                                                    "cocktails selected"
+                                                }
+                                            )
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(onClick = onGoToMyBar) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Inventory2,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Stock")
+                            }
                         }
                     }
                 }
@@ -373,7 +385,7 @@ fun ShoppingScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Show optional items not yet in My Bar",
+                                    text = "Show optional items not yet in ${uiState.activeShelfName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -424,7 +436,7 @@ fun ShoppingScreen(
                             EmptyStateCard(
                                 icon = Icons.Rounded.ShoppingCart,
                                 title = "Pick cocktails to make",
-                                subtitle = "Select the drinks you want to make and we'll list only the new ingredients you don't already have in My Bar.",
+                                subtitle = "Select the drinks you want to make and we'll list only the new ingredients you don't already have in ${uiState.activeShelfName}.",
                                 actionLabel = "Browse Cocktails",
                                 onActionClick = { activeTab = ShoppingSectionTab.PICK_COCKTAILS }
                             )
@@ -436,7 +448,7 @@ fun ShoppingScreen(
                             EmptyStateCard(
                                 icon = Icons.Rounded.AutoAwesome,
                                 title = "You already have everything!",
-                                subtitle = "All required ingredients for your selected cocktails are already stocked in My Bar.",
+                                subtitle = "All required ingredients for your selected cocktails are already stocked in ${uiState.activeShelfName}.",
                                 actionLabel = "Go to Can Make",
                                 onActionClick = onGoToCanMake
                             )
@@ -444,6 +456,7 @@ fun ShoppingScreen(
                     }
                     else -> {
                         item(key = "add_checked_to_bar_button") {
+                            val targetShelfName = uiState.activeShelfName
                             Button(
                                 onClick = {
                                     viewModel.addCheckedItemsToMyBar { addedCount ->
@@ -451,7 +464,7 @@ fun ShoppingScreen(
                                             val itemWord = if (addedCount == 1) "ingredient" else "ingredients"
                                             snackbarHostState.currentSnackbarData?.dismiss()
                                             snackbarHostState.showSnackbar(
-                                                "Added $addedCount $itemWord to My Bar"
+                                                "Added $addedCount $itemWord to $targetShelfName"
                                             )
                                         }
                                     }
@@ -467,9 +480,9 @@ fun ShoppingScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     when (val count = uiState.checkedItemsCount) {
-                                        0 -> "Add Checked Ingredients to My Bar"
-                                        1 -> "Add 1 Checked Ingredient to My Bar"
-                                        else -> "Add $count Checked Ingredients to My Bar"
+                                        0 -> "Add Checked to $targetShelfName"
+                                        1 -> "Add 1 Checked Item to $targetShelfName"
+                                        else -> "Add $count Checked Items to $targetShelfName"
                                     }
                                 )
                             }
@@ -600,7 +613,15 @@ fun ShoppingScreen(
         AlertDialog(
             onDismissRequest = { showClearSelectionDialog = false },
             title = { Text("Clear shopping list?") },
-            text = { Text("This will deselect all ${uiState.selectedCocktails.size} planned cocktails.") },
+            text = {
+                Text(
+                    if (uiState.shelfCount > 1) {
+                        "This will deselect all ${uiState.selectedCocktails.size} planned cocktails for \"${uiState.activeShelfName}\"."
+                    } else {
+                        "This will deselect all ${uiState.selectedCocktails.size} planned cocktails."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

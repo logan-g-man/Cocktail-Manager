@@ -64,7 +64,7 @@ fun BackupAndImportBottomSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Backups include all recipes, favorites, and your full My Bar inventory with on-hand status.",
+                text = "Backups include all recipes, favorites, bar shelves, and ingredient inventory.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -248,6 +248,14 @@ fun ImportPreviewDialog(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            if (preview.shelfCount > 0) {
+                                val shelfWord = if (preview.shelfCount == 1) "bar shelf" else "bar shelves"
+                                Text(
+                                    text = "${preview.shelfCount} $shelfWord",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             if (preview.totalInventoryCount > 0) {
                                 Text(
                                     text = "${preview.totalInventoryCount} bar inventory items (${preview.onHandInventoryCount} on hand)",
@@ -261,7 +269,7 @@ fun ImportPreviewDialog(
                     ImportModeOption(
                         selected = selectedMode == ImportMode.MERGE_UPDATE,
                         title = "Merge & update (Recommended)",
-                        subtitle = "Adds new recipes, updates matching recipes & favorites, and restores inventory on-hand status without deleting extra local items.",
+                        subtitle = "Adds new recipes, updates matching recipes & favorites, and merges bar shelves without deleting extra local items.",
                         enabled = !isBusy,
                         onClick = { onSelectMode(ImportMode.MERGE_UPDATE) }
                     )
@@ -269,8 +277,12 @@ fun ImportPreviewDialog(
                     ImportModeOption(
                         selected = selectedMode == ImportMode.REPLACE_ALL,
                         title = "Replace everything",
-                        subtitle = "Clears your current recipes and bar inventory and restores this exact backup snapshot.",
-                        enabled = !isBusy && (totalRecipes > 0 || preview.totalInventoryCount > 0),
+                        subtitle = "Clears your current recipes, shelves, and bar inventory and restores this exact backup snapshot.",
+                        enabled = !isBusy && (
+                            totalRecipes > 0 ||
+                                preview.totalInventoryCount > 0 ||
+                                preview.shelfCount > 0
+                            ),
                         onClick = { onSelectMode(ImportMode.REPLACE_ALL) }
                     )
                 }

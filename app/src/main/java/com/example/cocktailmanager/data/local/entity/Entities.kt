@@ -6,6 +6,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
@@ -40,7 +41,54 @@ data class IngredientEntity(
     val name: String,
     val normalizedName: String = normalizeIngredientName(name),
     val category: IngredientCategory,
+    /** Legacy single-bar column kept for migration safety on minSdk 24; per-shelf stock lives in bar_shelf_ingredients. */
     val isOnHand: Boolean = false
+)
+
+@Entity(
+    tableName = "bar_shelves",
+    indices = [Index(value = ["normalizedName"], unique = true)]
+)
+data class BarShelfEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val name: String,
+    val normalizedName: String = normalizeIngredientName(name),
+    val sortOrder: Int = 0,
+    val isActive: Boolean = false
+)
+
+@Entity(
+    tableName = "bar_shelf_ingredients",
+    primaryKeys = ["shelfId", "ingredientId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BarShelfEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["shelfId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = IngredientEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["ingredientId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["shelfId"]),
+        Index(value = ["ingredientId"])
+    ]
+)
+data class BarShelfIngredientCrossRef(
+    val shelfId: Long,
+    val ingredientId: Long
+)
+
+data class BarShelfWithCount(
+    @Embedded
+    val shelf: BarShelfEntity,
+    val onHandCount: Int
 )
 
 @Entity(
@@ -97,14 +145,28 @@ data class CocktailWithIngredientDetails(
 fun normalizeIngredientName(name: String): String =
     name.trim().lowercase().replace(Regex("\\s+"), " ")
 
-fun IngredientEntity.toDomain(): Ingredient = Ingredient(
+fun BarShelfWithCount.toDomain(): BarShelf = BarShelf(
+    id = shelf.id,
+    name = shelf.name,
+    isActive = shelf.isActive,
+    onHandCount = onHandCount
+)
+
+fun BarShelfEntity.toDomain(onHandCount: Int = 0): BarShelf = BarShelf(
+    id = id,
+    name = name,
+    isActive = isActive,
+    onHandCount = onHandCount
+)
+
+fun IngredientEntity.toDomain(isOnHandOverride: Boolean = isOnHand): Ingredient = Ingredient(
     id = id,
     name = name,
     category = category,
-    isOnHand = isOnHand
+    isOnHand = isOnHandOverride
 )
 
-fun CocktailWithIngredientDetails.toDomain(): Cocktail = Cocktail(
+fun CocktailWithIngredientDetails.toDomain(onHandIngredientIds: Set<Long>? = null): Cocktail = Cocktail(
     id = cocktail.id,
     name = cocktail.name,
     description = cocktail.description,
@@ -119,8 +181,9 @@ fun CocktailWithIngredientDetails.toDomain(): Cocktail = Cocktail(
     ingredients = ingredientRefs
         .sortedBy { it.crossRef.sortOrder }
         .map { ref ->
+            val onHand = onHandIngredientIds?.contains(ref.ingredient.id) ?: ref.ingredient.isOnHand
             CocktailIngredientItem(
-                ingredient = ref.ingredient.toDomain(),
+                ingredient = ref.ingredient.toDomain(isOnHandOverride = onHand),
                 amount = ref.crossRef.amount,
                 isOptional = ref.crossRef.isOptional,
                 sortOrder = ref.crossRef.sortOrder

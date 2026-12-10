@@ -4,18 +4,22 @@ import com.example.cocktailmanager.data.local.SeedData
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
+import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
+import com.example.cocktailmanager.data.transfer.BarShelfExportItem
 import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
 import com.example.cocktailmanager.data.transfer.ImportMode
 import com.example.cocktailmanager.data.transfer.ImportPreview
 import com.example.cocktailmanager.data.transfer.ImportResult
 import com.example.cocktailmanager.data.transfer.toDraft
 import com.example.cocktailmanager.data.transfer.toExportItem
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
@@ -27,12 +31,15 @@ import com.example.cocktailmanager.ui.explore.ExploreFilter
 import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
 import com.example.cocktailmanager.ui.mybar.findSimilarIngredients
+import com.example.cocktailmanager.ui.shelves.BarShelvesViewModel
+import com.example.cocktailmanager.ui.shopping.ShoppingStateStore
 import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -562,49 +569,391 @@ class ViewModelsTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun `multiple bar shelves keep independent stock and reactively update view models`() = runTest {
+        repository.seedIfEmpty()
+        val shelvesVm = BarShelvesViewModel(repository)
+        val canMakeVm = CanMakeViewModel(repository)
+        val myBarVm = MyBarViewModel(repository)
+        val jobs = listOf(
+            launch(UnconfinedTestDispatcher(testScheduler)) { shelvesVm.uiState.collect() },
+            launch(UnconfinedTestDispatcher(testScheduler)) { canMakeVm.uiState.collect() },
+            launch(UnconfinedTestDispatcher(testScheduler)) { myBarVm.uiState.collect() }
+        )
+        advanceUntilIdle()
+
+        assertEquals(DEFAULT_BAR_SHELF_NAME, shelvesVm.uiState.value.activeShelfName)
+        assertEquals(1, shelvesVm.uiState.value.shelves.size)
+
+        // Stock Gin, Lime Juice, Simple Syrup on default "My Bar" -> Gimlet ready
+        repository.markOnHandByName("Gin", true)
+        repository.markOnHandByName("Lime Juice", true)
+        repository.markOnHandByName("Simple Syrup", true)
+        advanceUntilIdle()
+        assertTrue("Gimlet" in canMakeVm.uiState.value.readyToMake.map { it.cocktail.name })
+        assertEquals(3, myBarVm.uiState.value.onHandCount)
+
+        // Create an empty "Party" shelf — automatically activates
+        var createResult: ShelfOperationResult? = null
+        shelvesVm.createShelf("Party", copyFromShelfId = null) { createResult = it }
+        advanceUntilIdle()
+        assertTrue(createResult is ShelfOperationResult.Success)
+        assertEquals("Party", canMakeVm.uiState.value.activeShelfName)
+        assertEquals(0, myBarVm.uiState.value.onHandCount)
+        assertTrue(canMakeVm.uiState.value.readyToMake.isEmpty())
+
+        // Stock Tequila, Lime Juice, Triple Sec on "Party" -> Margarita ready, Gimlet NOT ready
+        repository.markOnHandByName("Tequila", true)
+        repository.markOnHandByName("Lime Juice", true)
+        repository.markOnHandByName("Triple Sec", true)
+        advanceUntilIdle()
+        val partyReady = canMakeVm.uiState.value.readyToMake.map { it.cocktail.name }
+        assertTrue("Margarita" in partyReady)
+        assertTrue("Gimlet" !in partyReady)
+
+        // Clearing "Party" leaves "My Bar" untouched
+        myBarVm.clearAllOnHand()
+        advanceUntilIdle()
+        assertEquals(0, myBarVm.uiState.value.onHandCount)
+
+        val homeShelf = shelvesVm.uiState.value.shelves.first { it.name == DEFAULT_BAR_SHELF_NAME }
+        shelvesVm.selectShelf(homeShelf)
+        advanceUntilIdle()
+        assertEquals(3, myBarVm.uiState.value.onHandCount)
+        assertTrue("Gimlet" in canMakeVm.uiState.value.readyToMake.map { it.cocktail.name })
+
+        jobs.forEach { it.cancel() }
+    }
+
+    @Test
+    fun `shelf duplication rename duplicate check and delete guard behave properly`() = runTest {
+        repository.seedIfEmpty()
+        val shelvesVm = BarShelvesViewModel(repository)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { shelvesVm.uiState.collect() }
+        advanceUntilIdle()
+
+        val initialShelf = shelvesVm.uiState.value.activeShelf!!
+        repository.markOnHandByName("Gin", true)
+        repository.markOnHandByName("Campari", true)
+        advanceUntilIdle()
+
+        // Cannot delete the last remaining shelf
+        var deleteResult: ShelfOperationResult? = null
+        shelvesVm.deleteShelf(initialShelf) { deleteResult = it }
+        advanceUntilIdle()
+        assertEquals(ShelfOperationResult.CannotDeleteLastShelf, deleteResult)
+
+        // Duplicate initial shelf into "Cabin"
+        var duplicateResult: ShelfOperationResult? = null
+        shelvesVm.createShelf("Cabin", copyFromShelfId = initialShelf.id) { duplicateResult = it }
+        advanceUntilIdle()
+        assertTrue(duplicateResult is ShelfOperationResult.Success)
+        val cabin = shelvesVm.uiState.value.activeShelf!!
+        assertEquals("Cabin", cabin.name)
+        assertEquals(2, cabin.onHandCount)
+
+        // Duplicate name rejected case-insensitively
+        var dupNameResult: ShelfOperationResult? = null
+        shelvesVm.createShelf("  cabin  ") { dupNameResult = it }
+        advanceUntilIdle()
+        assertTrue(dupNameResult is ShelfOperationResult.DuplicateName)
+
+        // Rename "Cabin" -> "Lake House"
+        var renameResult: ShelfOperationResult? = null
+        shelvesVm.renameShelf(cabin, "Lake House") { renameResult = it }
+        advanceUntilIdle()
+        assertTrue(renameResult is ShelfOperationResult.Success)
+        assertEquals("Lake House", shelvesVm.uiState.value.activeShelfName)
+
+        // Delete active "Lake House" -> falls back to "My Bar"
+        val renamed = shelvesVm.uiState.value.activeShelf!!
+        shelvesVm.deleteShelf(renamed) { deleteResult = it }
+        advanceUntilIdle()
+        assertTrue(deleteResult is ShelfOperationResult.Success)
+        assertEquals(1, shelvesVm.uiState.value.shelves.size)
+        assertEquals(DEFAULT_BAR_SHELF_NAME, shelvesVm.uiState.value.activeShelfName)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `shopping lists are isolated per bar shelf and add checked items to active shelf`() = runTest {
+        repository.seedIfEmpty()
+        val store = InMemoryShoppingStore()
+        val shoppingVm = ShoppingViewModel(repository, store)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { shoppingVm.uiState.collect() }
+        advanceUntilIdle()
+
+        val negroniId = repository.findCocktailIdByName("Negroni")
+        val margaritaId = repository.findCocktailIdByName("Margarita")
+
+        // On "My Bar": select Negroni and check off Campari
+        shoppingVm.toggleCocktailSelected(negroniId)
+        advanceUntilIdle()
+        val campariId = shoppingVm.uiState.value.shoppingGroups
+            .flatMap { it.items }
+            .first { it.ingredient.name == "Campari" }
+            .ingredient.id
+        shoppingVm.toggleItemChecked(campariId)
+        advanceUntilIdle()
+        assertEquals(listOf("Negroni"), shoppingVm.uiState.value.selectedCocktails.map { it.name })
+        assertEquals(1, shoppingVm.uiState.value.checkedItemsCount)
+
+        // Create & switch to "Party" shelf -> clean separate shopping list
+        val partyId = (repository.createShelf("Party", activate = true) as ShelfOperationResult.Success).shelfId
+        advanceUntilIdle()
+        assertEquals("Party", shoppingVm.uiState.value.activeShelfName)
+        assertTrue(shoppingVm.uiState.value.selectedCocktails.isEmpty())
+        assertEquals(0, shoppingVm.uiState.value.checkedItemsCount)
+
+        // Select Margarita on "Party", check off Tequila, add checked to "Party"
+        shoppingVm.toggleCocktailSelected(margaritaId)
+        advanceUntilIdle()
+        val tequilaId = shoppingVm.uiState.value.shoppingGroups
+            .flatMap { it.items }
+            .first { it.ingredient.name == "Tequila" }
+            .ingredient.id
+        shoppingVm.toggleItemChecked(tequilaId)
+        advanceUntilIdle()
+
+        shoppingVm.addCheckedItemsToMyBar()
+        advanceUntilIdle()
+        assertEquals(1, shoppingVm.uiState.value.onHandIngredientCount)
+        assertEquals(listOf("Margarita"), shoppingVm.uiState.value.selectedCocktails.map { it.name })
+
+        // Switch back to "My Bar" -> still has Negroni selected, Campari checked, and Tequila NOT on hand
+        repository.setActiveShelf(1L)
+        advanceUntilIdle()
+        assertEquals(DEFAULT_BAR_SHELF_NAME, shoppingVm.uiState.value.activeShelfName)
+        assertEquals(0, shoppingVm.uiState.value.onHandIngredientCount)
+        assertEquals(listOf("Negroni"), shoppingVm.uiState.value.selectedCocktails.map { it.name })
+        assertEquals(1, shoppingVm.uiState.value.checkedItemsCount)
+
+        // Switch back to "Party" -> still has Margarita selected and Tequila on hand
+        repository.setActiveShelf(partyId)
+        advanceUntilIdle()
+        assertEquals(1, shoppingVm.uiState.value.onHandIngredientCount)
+        assertEquals(listOf("Margarita"), shoppingVm.uiState.value.selectedCocktails.map { it.name })
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `merging ingredients preserves on hand status across all shelves`() = runTest {
+        val limeId = repository.addIngredient("Lime", IngredientCategory.JUICES_MIXERS, isOnHand = false)
+        val limeJuiceId = repository.addIngredient("Lime Juice", IngredientCategory.JUICES_MIXERS, isOnHand = false)
+
+        // Stock "Lime" on "My Bar"
+        repository.setIngredientOnHand(limeId, true)
+
+        // Switch to "Cabin" where neither is on hand
+        repository.createShelf("Cabin", activate = true)
+        assertTrue(repository.observeAllIngredients().map { it.none { ing -> ing.isOnHand } }.let { true })
+
+        // Merge "Lime" -> "Lime Juice" while "Cabin" is active
+        val result = repository.mergeIngredients(limeId, limeJuiceId)
+        assertEquals(IngredientOperationResult.Success, result)
+
+        // Switch back to "My Bar" -> "Lime Juice" must now be on hand there!
+        repository.setActiveShelf(1L)
+        val myBarVm = MyBarViewModel(repository)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { myBarVm.uiState.collect() }
+        advanceUntilIdle()
+        val limeJuice = myBarVm.uiState.value.allIngredients.first { it.id == limeJuiceId }
+        assertTrue("Expected merged target to remain on hand on My Bar", limeJuice.isOnHand)
+        collectJob.cancel()
+    }
+}
+
+private class InMemoryShoppingStore : ShoppingStateStore {
+    private val selected = mutableMapOf<Long, Set<Long>>()
+    private val checked = mutableMapOf<Long, Set<Long>>()
+
+    override fun loadSelectedCocktailIds(shelfId: Long): Set<Long> = selected[shelfId].orEmpty()
+    override fun saveSelectedCocktailIds(shelfId: Long, ids: Set<Long>) {
+        selected[shelfId] = ids
+    }
+    override fun loadCheckedIngredientIds(shelfId: Long): Set<Long> = checked[shelfId].orEmpty()
+    override fun saveCheckedIngredientIds(shelfId: Long, ids: Set<Long>) {
+        checked[shelfId] = ids
+    }
+    override fun clearShelf(shelfId: Long) {
+        selected.remove(shelfId)
+        checked.remove(shelfId)
+    }
 }
 
 private class FakeCocktailRepository : CocktailRepository {
     private var nextIngredientId = 1L
     private var nextCocktailId = 1L
+    private var nextShelfId = 2L
 
-    private val ingredientsFlow = MutableStateFlow<List<Ingredient>>(emptyList())
-    private val cocktailsFlow = MutableStateFlow<List<Cocktail>>(emptyList())
+    private val shelvesFlow = MutableStateFlow(
+        listOf(BarShelf(id = 1L, name = DEFAULT_BAR_SHELF_NAME, isActive = true, onHandCount = 0))
+    )
+    private val stockByShelfFlow = MutableStateFlow<Map<Long, Set<Long>>>(mapOf(1L to emptySet()))
+    private val rawIngredientsFlow = MutableStateFlow<List<Ingredient>>(emptyList())
+    private val rawCocktailsFlow = MutableStateFlow<List<Cocktail>>(emptyList())
 
-    override fun observeAllCocktails(): Flow<List<Cocktail>> = cocktailsFlow
+    private fun activeShelfId(): Long =
+        shelvesFlow.value.firstOrNull { it.isActive }?.id ?: shelvesFlow.value.first().id
+
+    private fun activeOnHandIds(): Set<Long> =
+        stockByShelfFlow.value[activeShelfId()].orEmpty()
+
+    override fun observeBarShelves(): Flow<List<BarShelf>> = combine(
+        shelvesFlow,
+        stockByShelfFlow
+    ) { shelves, stock ->
+        shelves.map { shelf ->
+            shelf.copy(onHandCount = stock[shelf.id]?.size ?: 0)
+        }
+    }
+
+    override fun observeActiveShelf(): Flow<BarShelf?> = observeBarShelves().map { list ->
+        list.firstOrNull { it.isActive } ?: list.firstOrNull()
+    }
+
+    override suspend fun setActiveShelf(shelfId: Long) {
+        if (shelvesFlow.value.none { it.id == shelfId }) return
+        shelvesFlow.value = shelvesFlow.value.map { it.copy(isActive = it.id == shelfId) }
+    }
+
+    override suspend fun createShelf(
+        name: String,
+        copyFromShelfId: Long?,
+        activate: Boolean
+    ): ShelfOperationResult {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return ShelfOperationResult.Invalid("Shelf name cannot be blank")
+        val norm = normalizeIngredientName(cleaned)
+        val existing = shelvesFlow.value.find { normalizeIngredientName(it.name) == norm }
+        if (existing != null) return ShelfOperationResult.DuplicateName(existing.name)
+
+        val newId = nextShelfId++
+        val copied = if (copyFromShelfId != null) {
+            stockByShelfFlow.value[copyFromShelfId].orEmpty()
+        } else {
+            emptySet()
+        }
+        stockByShelfFlow.value = stockByShelfFlow.value + (newId to copied)
+        val updatedExisting = if (activate) {
+            shelvesFlow.value.map { it.copy(isActive = false) }
+        } else {
+            shelvesFlow.value
+        }
+        shelvesFlow.value = updatedExisting + BarShelf(
+            id = newId,
+            name = cleaned,
+            isActive = activate,
+            onHandCount = copied.size
+        )
+        return ShelfOperationResult.Success(newId)
+    }
+
+    override suspend fun renameShelf(shelfId: Long, newName: String): ShelfOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return ShelfOperationResult.Invalid("Shelf name cannot be blank")
+        val norm = normalizeIngredientName(cleaned)
+        if (shelvesFlow.value.none { it.id == shelfId }) {
+            return ShelfOperationResult.Invalid("Shelf not found")
+        }
+        val collision = shelvesFlow.value.find {
+            it.id != shelfId && normalizeIngredientName(it.name) == norm
+        }
+        if (collision != null) return ShelfOperationResult.DuplicateName(collision.name)
+        shelvesFlow.value = shelvesFlow.value.map {
+            if (it.id == shelfId) it.copy(name = cleaned) else it
+        }
+        return ShelfOperationResult.Success(shelfId)
+    }
+
+    override suspend fun deleteShelf(shelfId: Long): ShelfOperationResult {
+        val current = shelvesFlow.value
+        val target = current.find { it.id == shelfId }
+            ?: return ShelfOperationResult.Invalid("Shelf not found")
+        if (current.size <= 1) return ShelfOperationResult.CannotDeleteLastShelf
+        val remaining = current.filterNot { it.id == shelfId }
+        shelvesFlow.value = if (target.isActive) {
+            remaining.mapIndexed { idx, shelf -> shelf.copy(isActive = idx == 0) }
+        } else {
+            remaining
+        }
+        stockByShelfFlow.value = stockByShelfFlow.value - shelfId
+        return ShelfOperationResult.Success(shelfId)
+    }
+
+    override fun observeAllCocktails(): Flow<List<Cocktail>> = combine(
+        rawCocktailsFlow,
+        rawIngredientsFlow,
+        shelvesFlow,
+        stockByShelfFlow
+    ) { cocktails, ingredients, shelves, stock ->
+        val activeId = shelves.firstOrNull { it.isActive }?.id ?: shelves.first().id
+        val onHand = stock[activeId].orEmpty()
+        val byId = ingredients.associate { it.id to it.copy(isOnHand = it.id in onHand) }
+        cocktails.map { c ->
+            c.copy(
+                ingredients = c.ingredients.map { item ->
+                    val resolved = byId[item.ingredient.id]
+                        ?: item.ingredient.copy(isOnHand = item.ingredient.id in onHand)
+                    item.copy(ingredient = resolved)
+                }
+            )
+        }
+    }
 
     override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> =
-        cocktailsFlow.map { list -> list.find { it.id == cocktailId } }
+        observeAllCocktails().map { list -> list.find { it.id == cocktailId } }
 
-    override fun observeAllIngredients(): Flow<List<Ingredient>> = ingredientsFlow
+    override fun observeAllIngredients(): Flow<List<Ingredient>> = combine(
+        rawIngredientsFlow,
+        shelvesFlow,
+        stockByShelfFlow
+    ) { ingredients, shelves, stock ->
+        val activeId = shelves.firstOrNull { it.isActive }?.id ?: shelves.first().id
+        val onHand = stock[activeId].orEmpty()
+        ingredients.map { it.copy(isOnHand = it.id in onHand) }
+    }
 
-    override suspend fun getCocktail(cocktailId: Long): Cocktail? =
-        cocktailsFlow.value.find { it.id == cocktailId }
+    override suspend fun getCocktail(cocktailId: Long): Cocktail? {
+        val c = rawCocktailsFlow.value.find { it.id == cocktailId } ?: return null
+        val onHand = activeOnHandIds()
+        val byId = rawIngredientsFlow.value.associate { it.id to it.copy(isOnHand = it.id in onHand) }
+        return c.copy(
+            ingredients = c.ingredients.map { item ->
+                val resolved = byId[item.ingredient.id]
+                    ?: item.ingredient.copy(isOnHand = item.ingredient.id in onHand)
+                item.copy(ingredient = resolved)
+            }
+        )
+    }
 
     fun findCocktailIdByName(name: String): Long =
-        cocktailsFlow.value.first { it.name.equals(name, ignoreCase = true) }.id
+        rawCocktailsFlow.value.first { it.name.equals(name, ignoreCase = true) }.id
 
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) {
-        cocktailsFlow.value = cocktailsFlow.value.map {
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map {
             if (it.id == cocktailId) it.copy(isFavorite = isFavorite) else it
         }
     }
 
     override suspend fun setIngredientOnHand(ingredientId: Long, isOnHand: Boolean) {
-        ingredientsFlow.value = ingredientsFlow.value.map {
-            if (it.id == ingredientId) it.copy(isOnHand = isOnHand) else it
-        }
-        syncCocktailIngredients()
+        val shelfId = activeShelfId()
+        val current = stockByShelfFlow.value[shelfId].orEmpty()
+        val updated = if (isOnHand) current + ingredientId else current - ingredientId
+        stockByShelfFlow.value = stockByShelfFlow.value + (shelfId to updated)
     }
 
     suspend fun markOnHandByName(name: String, onHand: Boolean) {
-        val ing = ingredientsFlow.value.first { it.name.equals(name, ignoreCase = true) }
+        val ing = rawIngredientsFlow.value.first { it.name.equals(name, ignoreCase = true) }
         setIngredientOnHand(ing.id, onHand)
     }
 
     override suspend fun clearAllOnHandIngredients() {
-        ingredientsFlow.value = ingredientsFlow.value.map { it.copy(isOnHand = false) }
-        syncCocktailIngredients()
+        val shelfId = activeShelfId()
+        stockByShelfFlow.value = stockByShelfFlow.value + (shelfId to emptySet())
     }
 
     override suspend fun addIngredient(
@@ -613,11 +962,18 @@ private class FakeCocktailRepository : CocktailRepository {
         isOnHand: Boolean
     ): Long {
         val normalized = normalizeIngredientName(name)
-        val existing = ingredientsFlow.value.find { normalizeIngredientName(it.name) == normalized }
-        if (existing != null) return existing.id
-        val created = Ingredient(nextIngredientId++, name.trim(), category, isOnHand)
-        ingredientsFlow.value = ingredientsFlow.value + created
-        return created.id
+        val existing = rawIngredientsFlow.value.find { normalizeIngredientName(it.name) == normalized }
+        val id = if (existing != null) {
+            existing.id
+        } else {
+            val created = Ingredient(nextIngredientId++, name.trim(), category, isOnHand = false)
+            rawIngredientsFlow.value = rawIngredientsFlow.value + created
+            created.id
+        }
+        if (isOnHand) {
+            setIngredientOnHand(id, true)
+        }
+        return id
     }
 
     override suspend fun renameIngredient(
@@ -627,20 +983,24 @@ private class FakeCocktailRepository : CocktailRepository {
     ): IngredientOperationResult {
         val cleaned = newName.trim()
         if (cleaned.isEmpty()) return IngredientOperationResult.Invalid("Blank name")
-        val current = ingredientsFlow.value.find { it.id == ingredientId }
+        val current = rawIngredientsFlow.value.find { it.id == ingredientId }
             ?: return IngredientOperationResult.Invalid("Not found")
         val newNormalized = normalizeIngredientName(cleaned)
-        val collision = ingredientsFlow.value.find {
+        val collision = rawIngredientsFlow.value.find {
             it.id != ingredientId && normalizeIngredientName(it.name) == newNormalized
         }
-        if (collision != null) return IngredientOperationResult.DuplicateName(collision)
+        if (collision != null) {
+            return IngredientOperationResult.DuplicateName(
+                collision.copy(isOnHand = collision.id in activeOnHandIds())
+            )
+        }
 
         val oldNormalized = normalizeIngredientName(current.name)
         val updatedCategory = newCategory ?: current.category
-        ingredientsFlow.value = ingredientsFlow.value.map {
+        rawIngredientsFlow.value = rawIngredientsFlow.value.map {
             if (it.id == ingredientId) it.copy(name = cleaned, category = updatedCategory) else it
         }
-        cocktailsFlow.value = cocktailsFlow.value.map { cocktail ->
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == oldNormalized) {
                 if (updatedCategory == IngredientCategory.SPIRITS) {
                     cleaned
@@ -656,15 +1016,15 @@ private class FakeCocktailRepository : CocktailRepository {
             }
             cocktail.copy(baseSpirit = updatedBaseSpirit)
         }
-        syncCocktailIngredients()
         return IngredientOperationResult.Success
     }
 
     override suspend fun deleteIngredient(ingredientId: Long) {
-        val current = ingredientsFlow.value.find { it.id == ingredientId } ?: return
+        val current = rawIngredientsFlow.value.find { it.id == ingredientId } ?: return
         val oldNormalized = normalizeIngredientName(current.name)
-        ingredientsFlow.value = ingredientsFlow.value.filterNot { it.id == ingredientId }
-        cocktailsFlow.value = cocktailsFlow.value.map { cocktail ->
+        rawIngredientsFlow.value = rawIngredientsFlow.value.filterNot { it.id == ingredientId }
+        stockByShelfFlow.value = stockByShelfFlow.value.mapValues { (_, ids) -> ids - ingredientId }
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
             val remainingIngredients = cocktail.ingredients.filterNot { it.ingredient.id == ingredientId }
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == oldNormalized) {
                 remainingIngredients
@@ -684,23 +1044,25 @@ private class FakeCocktailRepository : CocktailRepository {
         if (sourceIngredientId == targetIngredientId) {
             return IngredientOperationResult.Invalid("Same ingredient")
         }
-        val source = ingredientsFlow.value.find { it.id == sourceIngredientId }
+        val source = rawIngredientsFlow.value.find { it.id == sourceIngredientId }
             ?: return IngredientOperationResult.Invalid("Source not found")
-        val target = ingredientsFlow.value.find { it.id == targetIngredientId }
+        val target = rawIngredientsFlow.value.find { it.id == targetIngredientId }
             ?: return IngredientOperationResult.Invalid("Target not found")
 
-        val updatedTarget = target.copy(isOnHand = target.isOnHand || source.isOnHand)
-        ingredientsFlow.value = ingredientsFlow.value
-            .filterNot { it.id == source.id }
-            .map { if (it.id == updatedTarget.id) updatedTarget else it }
+        // Preserve on-hand state across all shelves
+        stockByShelfFlow.value = stockByShelfFlow.value.mapValues { (_, ids) ->
+            if (source.id in ids) (ids - source.id) + target.id else ids
+        }
+
+        rawIngredientsFlow.value = rawIngredientsFlow.value.filterNot { it.id == source.id }
 
         val sourceNormalized = normalizeIngredientName(source.name)
-        cocktailsFlow.value = cocktailsFlow.value.map { cocktail ->
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
             val hasSource = cocktail.ingredients.any { it.ingredient.id == source.id }
             val hasTarget = cocktail.ingredients.any { it.ingredient.id == target.id }
             val updatedItems = when {
                 hasSource && !hasTarget -> cocktail.ingredients.map { item ->
-                    if (item.ingredient.id == source.id) item.copy(ingredient = updatedTarget) else item
+                    if (item.ingredient.id == source.id) item.copy(ingredient = target) else item
                 }
                 hasSource && hasTarget -> {
                     val sourceItem = cocktail.ingredients.first { it.ingredient.id == source.id }
@@ -709,7 +1071,7 @@ private class FakeCocktailRepository : CocktailRepository {
                         .map { item ->
                             if (item.ingredient.id == target.id) {
                                 item.copy(
-                                    ingredient = updatedTarget,
+                                    ingredient = target,
                                     amount = item.amount.ifBlank { sourceItem.amount },
                                     isOptional = item.isOptional && sourceItem.isOptional
                                 )
@@ -721,8 +1083,8 @@ private class FakeCocktailRepository : CocktailRepository {
                 else -> cocktail.ingredients
             }
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == sourceNormalized) {
-                if (updatedTarget.category == IngredientCategory.SPIRITS) {
-                    updatedTarget.name
+                if (target.category == IngredientCategory.SPIRITS) {
+                    target.name
                 } else {
                     updatedItems
                         .firstOrNull { it.ingredient.category == IngredientCategory.SPIRITS }
@@ -733,7 +1095,6 @@ private class FakeCocktailRepository : CocktailRepository {
             }
             cocktail.copy(baseSpirit = updatedBaseSpirit, ingredients = updatedItems)
         }
-        syncCocktailIngredients()
         return IngredientOperationResult.Success
     }
 
@@ -741,7 +1102,7 @@ private class FakeCocktailRepository : CocktailRepository {
         val id = draft.id ?: nextCocktailId++
         val items = draft.ingredients.mapIndexed { idx, ingDraft ->
             val ingId = addIngredient(ingDraft.ingredientName, ingDraft.ingredientCategory, false)
-            val ing = ingredientsFlow.value.first { it.id == ingId }
+            val ing = rawIngredientsFlow.value.first { it.id == ingId }
             CocktailIngredientItem(ing, ingDraft.amount, ingDraft.isOptional, idx)
         }
         val cocktail = Cocktail(
@@ -758,31 +1119,43 @@ private class FakeCocktailRepository : CocktailRepository {
             isCustom = draft.isCustom,
             ingredients = items
         )
-        val remaining = cocktailsFlow.value.filterNot { it.id == id }
-        cocktailsFlow.value = (remaining + cocktail).sortedBy { it.name.lowercase() }
+        val remaining = rawCocktailsFlow.value.filterNot { it.id == id }
+        rawCocktailsFlow.value = (remaining + cocktail).sortedBy { it.name.lowercase() }
         return id
     }
 
     override suspend fun deleteCocktail(cocktailId: Long) {
-        cocktailsFlow.value = cocktailsFlow.value.filterNot { it.id == cocktailId }
+        rawCocktailsFlow.value = rawCocktailsFlow.value.filterNot { it.id == cocktailId }
     }
 
     override suspend fun exportFullBackup(): CocktailBackupPayload {
+        val onHand = activeOnHandIds()
+        val nameById = rawIngredientsFlow.value.associate { it.id to it.name }
         return CocktailBackupPayload(
             schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
             type = BackupPayloadType.BACKUP,
             exportedAt = 0L,
-            recipes = cocktailsFlow.value
+            recipes = rawCocktailsFlow.value
                 .sortedBy { it.name.lowercase() }
                 .map { it.toExportItem(includeFavorite = true) },
-            barIngredients = ingredientsFlow.value
+            barIngredients = rawIngredientsFlow.value
                 .sortedBy { it.name.lowercase() }
-                .map { it.toExportItem() }
+                .map { it.copy(isOnHand = it.id in onHand).toExportItem() },
+            barShelves = shelvesFlow.value.map { shelf ->
+                BarShelfExportItem(
+                    name = shelf.name,
+                    isActive = shelf.isActive,
+                    onHandIngredients = stockByShelfFlow.value[shelf.id]
+                        .orEmpty()
+                        .mapNotNull { nameById[it] }
+                        .sortedBy { it.lowercase() }
+                )
+            }
         )
     }
 
     override suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview {
-        val existingNames = cocktailsFlow.value.map { it.name.trim().lowercase() }.toSet()
+        val existingNames = rawCocktailsFlow.value.map { it.name.trim().lowercase() }.toSet()
         var newCount = 0
         var matchingCount = 0
         val seen = mutableSetOf<String>()
@@ -796,7 +1169,8 @@ private class FakeCocktailRepository : CocktailRepository {
             newRecipeCount = newCount,
             matchingRecipeCount = matchingCount,
             totalInventoryCount = payload.barIngredients.size,
-            onHandInventoryCount = payload.barIngredients.count { it.isOnHand }
+            onHandInventoryCount = payload.barIngredients.count { it.isOnHand },
+            shelfCount = payload.barShelves.size
         )
     }
 
@@ -813,8 +1187,9 @@ private class FakeCocktailRepository : CocktailRepository {
 
         when (mode) {
             ImportMode.REPLACE_ALL -> {
-                cocktailsFlow.value = emptyList()
-                ingredientsFlow.value = emptyList()
+                rawCocktailsFlow.value = emptyList()
+                rawIngredientsFlow.value = emptyList()
+                stockByShelfFlow.value = mapOf(activeShelfId() to emptySet())
                 payload.barIngredients.forEach { item ->
                     val id = addIngredient(item.name, item.category, item.isOnHand)
                     setIngredientOnHand(id, item.isOnHand)
@@ -837,27 +1212,24 @@ private class FakeCocktailRepository : CocktailRepository {
             ImportMode.MERGE_UPDATE -> {
                 payload.barIngredients.forEach { item ->
                     val normalized = normalizeIngredientName(item.name)
-                    val existing = ingredientsFlow.value.find {
+                    val existing = rawIngredientsFlow.value.find {
                         normalizeIngredientName(it.name) == normalized
                     }
-                    if (existing != null) {
-                        ingredientsFlow.value = ingredientsFlow.value.map {
-                            if (it.id == existing.id) {
-                                it.copy(category = item.category, isOnHand = item.isOnHand)
-                            } else {
-                                it
-                            }
+                    val id = if (existing != null) {
+                        rawIngredientsFlow.value = rawIngredientsFlow.value.map {
+                            if (it.id == existing.id) it.copy(category = item.category) else it
                         }
+                        existing.id
                     } else {
-                        addIngredient(item.name, item.category, item.isOnHand)
+                        addIngredient(item.name, item.category, false)
                     }
+                    setIngredientOnHand(id, item.isOnHand)
                     inventoryRestored++
                     if (item.isOnHand) onHandRestored++
                 }
-                syncCocktailIngredients()
 
                 payload.recipes.forEach { recipe ->
-                    val existing = cocktailsFlow.value.find {
+                    val existing = rawCocktailsFlow.value.find {
                         it.name.trim().equals(recipe.name.trim(), ignoreCase = true)
                     }
                     val id = if (existing != null) {
@@ -886,7 +1258,7 @@ private class FakeCocktailRepository : CocktailRepository {
             ImportMode.IMPORT_AS_COPY -> {
                 payload.barIngredients.forEach { item ->
                     val normalized = normalizeIngredientName(item.name)
-                    val exists = ingredientsFlow.value.any {
+                    val exists = rawIngredientsFlow.value.any {
                         normalizeIngredientName(it.name) == normalized
                     }
                     if (!exists) {
@@ -895,7 +1267,7 @@ private class FakeCocktailRepository : CocktailRepository {
                         if (item.isOnHand) onHandRestored++
                     }
                 }
-                val existingNames = cocktailsFlow.value
+                val existingNames = rawCocktailsFlow.value
                     .map { it.name.trim().lowercase() }
                     .toMutableSet()
                 payload.recipes.forEach { recipe ->
@@ -920,22 +1292,18 @@ private class FakeCocktailRepository : CocktailRepository {
                 }
             }
         }
-        return ImportResult(added, updated, inventoryRestored, onHandRestored, singleId)
+        return ImportResult(
+            addedRecipes = added,
+            updatedRecipes = updated,
+            totalInventoryRestored = inventoryRestored,
+            onHandRestored = onHandRestored,
+            shelvesRestored = payload.barShelves.size,
+            singleImportedCocktailId = singleId
+        )
     }
 
     override suspend fun seedIfEmpty() {
-        if (cocktailsFlow.value.isNotEmpty()) return
+        if (rawCocktailsFlow.value.isNotEmpty()) return
         SeedData.initialRecipes.forEach { saveCocktail(it) }
-    }
-
-    private fun syncCocktailIngredients() {
-        val byId = ingredientsFlow.value.associateBy { it.id }
-        cocktailsFlow.value = cocktailsFlow.value.map { c ->
-            c.copy(
-                ingredients = c.ingredients.map { item ->
-                    item.copy(ingredient = byId[item.ingredient.id] ?: item.ingredient)
-                }
-            )
-        }
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.ui.components.ActiveShelfPill
 import com.example.cocktailmanager.ui.components.CocktailCard
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
@@ -64,7 +65,8 @@ fun ExploreScreen(
     onOpenBackupClick: () -> Unit,
     onCocktailClick: (Long) -> Unit,
     onCreateRecipeClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -136,6 +138,29 @@ fun ExploreScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (uiState.shelfCount > 1) {
+                item(key = "active_shelf_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ActiveShelfPill(
+                            shelfName = uiState.activeShelfName,
+                            shelfCount = uiState.shelfCount,
+                            onClick = onOpenShelfSwitcher,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "${uiState.onHandIngredientCount} on hand",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             item(key = "search_bar") {
                 OutlinedTextField(
                     value = uiState.searchQuery,
@@ -238,7 +263,7 @@ fun ExploreScreen(
                         text = when (val f = uiState.selectedFilter) {
                             ExploreFilter.All -> "All Recipes"
                             ExploreFilter.Favorites -> "Favorite Recipes"
-                            ExploreFilter.ReadyToMake -> "Ready With Your Bar"
+                            ExploreFilter.ReadyToMake -> "Ready With ${uiState.activeShelfName}"
                             is ExploreFilter.Spirit -> "${f.name} Cocktails"
                         },
                         style = MaterialTheme.typography.titleMedium,

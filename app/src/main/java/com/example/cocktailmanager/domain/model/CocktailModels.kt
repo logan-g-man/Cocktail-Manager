@@ -1,5 +1,14 @@
 package com.example.cocktailmanager.domain.model
 
+const val DEFAULT_BAR_SHELF_NAME = "My Bar"
+
+data class BarShelf(
+    val id: Long,
+    val name: String,
+    val isActive: Boolean,
+    val onHandCount: Int = 0
+)
+
 data class Ingredient(
     val id: Long,
     val name: String,

@@ -186,6 +186,10 @@ class BackupTransferViewModel(
                 add("${result.updatedRecipes} $label updated")
             }
 
+            if (result.shelvesRestored > 1) {
+                add("${result.shelvesRestored} shelves")
+            }
+
             if (result.totalInventoryRestored > 0) {
                 add("${result.totalInventoryRestored} bar items (${result.onHandRestored} on hand)")
             }

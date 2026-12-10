@@ -3,7 +3,9 @@ package com.example.cocktailmanager.ui.shopping
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
+import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +45,8 @@ data class ShoppingCategoryGroup(
 )
 
 data class ShoppingUiState(
+    val activeShelf: BarShelf? = null,
+    val shelfCount: Int = 1,
     val searchQuery: String = "",
     val filter: ShoppingCocktailFilter = ShoppingCocktailFilter.ALL,
     val includeOptional: Boolean = false,
@@ -54,37 +58,50 @@ data class ShoppingUiState(
     val totalItemsToBuy: Int = 0,
     val checkedItemsCount: Int = 0,
     val isLoading: Boolean = true
-)
+) {
+    val activeShelfName: String
+        get() = activeShelf?.name ?: DEFAULT_BAR_SHELF_NAME
+}
 
 class ShoppingViewModel(
     private val repository: CocktailRepository,
-    private val preferences: ShoppingPreferences? = null
+    private val preferences: ShoppingStateStore? = null
 ) : ViewModel() {
 
-    private val selectedCocktailIds = MutableStateFlow(
-        preferences?.loadSelectedCocktailIds() ?: emptySet()
-    )
-    private val checkedIngredientIds = MutableStateFlow(
-        preferences?.loadCheckedIngredientIds() ?: emptySet()
-    )
+    private val selectedByShelf = MutableStateFlow<Map<Long, Set<Long>>>(emptyMap())
+    private val checkedByShelf = MutableStateFlow<Map<Long, Set<Long>>>(emptyMap())
     private val searchQuery = MutableStateFlow("")
     private val filter = MutableStateFlow(ShoppingCocktailFilter.ALL)
     private val includeOptional = MutableStateFlow(false)
 
+    @Volatile
+    private var currentShelfId: Long = FALLBACK_SHELF_ID
+
     val uiState: StateFlow<ShoppingUiState> = combine(
         repository.observeAllCocktails(),
         repository.observeAllIngredients(),
-        combine(selectedCocktailIds, checkedIngredientIds) { selected, checked -> selected to checked },
+        repository.observeBarShelves(),
+        combine(selectedByShelf, checkedByShelf) { selected, checked -> selected to checked },
         combine(searchQuery, filter, includeOptional) { q, f, opt -> Triple(q, f, opt) }
-    ) { cocktails, ingredients, selectionState, controls ->
-        val (rawSelectedIds, rawCheckedIds) = selectionState
+    ) { cocktails, ingredients, shelves, selectionState, controls ->
+        val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
+        val shelfId = activeShelf?.id ?: FALLBACK_SHELF_ID
+        currentShelfId = shelfId
+
+        val (selectedMap, checkedMap) = selectionState
         val (query, activeFilter, includeOpt) = controls
+
+        val rawSelectedIds = selectedMap[shelfId]
+            ?: preferences?.loadSelectedCocktailIds(shelfId).orEmpty()
+        val rawCheckedIds = checkedMap[shelfId]
+            ?: preferences?.loadCheckedIngredientIds(shelfId).orEmpty()
+
         val existingCocktailIds = cocktails.map { it.id }.toSet()
         val validSelectedIds = rawSelectedIds.intersect(existingCocktailIds)
 
         val selectedCocktails = cocktails.filter { it.id in validSelectedIds }
 
-        // Build deduplicated shopping list of ONLY missing (not on-hand) ingredients
+        // Build deduplicated shopping list of ONLY missing (not on-hand) ingredients for active shelf
         val ingredientToCocktails = linkedMapOf<Long, MutableSet<String>>()
         val ingredientById = linkedMapOf<Long, Ingredient>()
         val ingredientRequiredFlags = mutableMapOf<Long, Boolean>()
@@ -175,6 +192,8 @@ class ShoppingViewModel(
             )
 
         ShoppingUiState(
+            activeShelf = activeShelf,
+            shelfCount = shelves.size.coerceAtLeast(1),
             searchQuery = query,
             filter = activeFilter,
             includeOptional = includeOpt,
@@ -194,18 +213,21 @@ class ShoppingViewModel(
     )
 
     fun toggleCocktailSelected(cocktailId: Long) {
-        selectedCocktailIds.update { current ->
+        val shelfId = uiState.value.activeShelf?.id ?: currentShelfId
+        selectedByShelf.update { map ->
+            val current = map[shelfId] ?: preferences?.loadSelectedCocktailIds(shelfId).orEmpty()
             val updated = if (cocktailId in current) current - cocktailId else current + cocktailId
-            preferences?.saveSelectedCocktailIds(updated)
-            updated
+            preferences?.saveSelectedCocktailIds(shelfId, updated)
+            map + (shelfId to updated)
         }
     }
 
     fun clearSelectedCocktails() {
-        selectedCocktailIds.value = emptySet()
-        checkedIngredientIds.value = emptySet()
-        preferences?.saveSelectedCocktailIds(emptySet())
-        preferences?.saveCheckedIngredientIds(emptySet())
+        val shelfId = uiState.value.activeShelf?.id ?: currentShelfId
+        selectedByShelf.update { it + (shelfId to emptySet()) }
+        checkedByShelf.update { it + (shelfId to emptySet()) }
+        preferences?.saveSelectedCocktailIds(shelfId, emptySet())
+        preferences?.saveCheckedIngredientIds(shelfId, emptySet())
     }
 
     fun onSearchQueryChange(query: String) {
@@ -221,14 +243,17 @@ class ShoppingViewModel(
     }
 
     fun toggleItemChecked(ingredientId: Long) {
-        checkedIngredientIds.update { current ->
+        val shelfId = uiState.value.activeShelf?.id ?: currentShelfId
+        checkedByShelf.update { map ->
+            val current = map[shelfId] ?: preferences?.loadCheckedIngredientIds(shelfId).orEmpty()
             val updated = if (ingredientId in current) current - ingredientId else current + ingredientId
-            preferences?.saveCheckedIngredientIds(updated)
-            updated
+            preferences?.saveCheckedIngredientIds(shelfId, updated)
+            map + (shelfId to updated)
         }
     }
 
     fun addCheckedItemsToMyBar(onAdded: (Int) -> Unit = {}) {
+        val shelfId = uiState.value.activeShelf?.id ?: currentShelfId
         val checkedIds = uiState.value.shoppingGroups
             .flatMap { it.items }
             .filter { it.isChecked }
@@ -239,12 +264,17 @@ class ShoppingViewModel(
             checkedIds.forEach { id ->
                 repository.setIngredientOnHand(id, true)
             }
-            checkedIngredientIds.update { current ->
+            checkedByShelf.update { map ->
+                val current = map[shelfId] ?: preferences?.loadCheckedIngredientIds(shelfId).orEmpty()
                 val remaining = current - checkedIds.toSet()
-                preferences?.saveCheckedIngredientIds(remaining)
-                remaining
+                preferences?.saveCheckedIngredientIds(shelfId, remaining)
+                map + (shelfId to remaining)
             }
             onAdded(checkedIds.size)
         }
+    }
+
+    companion object {
+        private const val FALLBACK_SHELF_ID = 1L
     }
 }

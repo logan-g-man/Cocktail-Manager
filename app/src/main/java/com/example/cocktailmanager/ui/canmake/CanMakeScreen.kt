@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cocktailmanager.ui.components.ActiveShelfPill
 import com.example.cocktailmanager.ui.components.CocktailCard
 import com.example.cocktailmanager.ui.components.EmptyStateCard
 
@@ -47,7 +48,8 @@ fun CanMakeScreen(
     bottomBarPadding: PaddingValues,
     onCocktailClick: (Long) -> Unit,
     onGoToMyBar: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenShelfSwitcher: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -107,40 +109,50 @@ fun CanMakeScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(20.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when (val count = uiState.readyToMake.size) {
-                                    0 -> "No full matches yet"
-                                    1 -> "1 cocktail ready to pour"
-                                    else -> "$count cocktails ready to pour"
-                                },
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (uiState.onHandIngredientCount == 0) {
-                                    "Select ingredients you have at home in My Bar."
-                                } else {
-                                    "${uiState.onHandIngredientCount} of ${uiState.totalIngredientCount} bar ingredients selected"
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        FilledTonalButton(onClick = onGoToMyBar) {
-                            Icon(
-                                imageVector = Icons.Rounded.Inventory2,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("My Bar")
+                        ActiveShelfPill(
+                            shelfName = uiState.activeShelfName,
+                            shelfCount = uiState.shelfCount,
+                            onClick = onOpenShelfSwitcher
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when (val count = uiState.readyToMake.size) {
+                                        0 -> "No full matches yet"
+                                        1 -> "1 cocktail ready to pour"
+                                        else -> "$count cocktails ready to pour"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (uiState.onHandIngredientCount == 0) {
+                                        "Select ingredients on hand in ${uiState.activeShelfName}."
+                                    } else {
+                                        "${uiState.onHandIngredientCount} of ${uiState.totalIngredientCount} ingredients selected"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            FilledTonalButton(onClick = onGoToMyBar) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Inventory2,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Stock")
+                            }
                         }
                     }
                 }
@@ -151,7 +163,7 @@ fun CanMakeScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     EmptyStateCard(
                         icon = Icons.Rounded.Liquor,
-                        title = "Stock your virtual bar",
+                        title = "Stock ${uiState.activeShelfName}",
                         subtitle = "Pick the spirits, mixers, syrups, and garnishes you have on hand and we'll immediately surface every cocktail you can make.",
                         actionLabel = "Select Ingredients",
                         onActionClick = onGoToMyBar

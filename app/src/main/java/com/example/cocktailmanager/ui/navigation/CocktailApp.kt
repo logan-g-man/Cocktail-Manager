@@ -48,9 +48,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.transfer.ShareFileHelper
 import com.example.cocktailmanager.ui.canmake.CanMakeScreen
 import com.example.cocktailmanager.ui.canmake.CanMakeViewModel
+import com.example.cocktailmanager.ui.components.BarShelfSwitcherBottomSheet
+import com.example.cocktailmanager.ui.components.CreateBarShelfDialog
+import com.example.cocktailmanager.ui.components.DeleteBarShelfDialog
+import com.example.cocktailmanager.ui.components.RenameBarShelfDialog
 import com.example.cocktailmanager.ui.detail.CocktailDetailScreen
 import com.example.cocktailmanager.ui.detail.CocktailDetailViewModel
 import com.example.cocktailmanager.ui.editor.RecipeEditorScreen
@@ -59,6 +64,7 @@ import com.example.cocktailmanager.ui.explore.ExploreScreen
 import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarScreen
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
+import com.example.cocktailmanager.ui.shelves.BarShelvesViewModel
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import com.example.cocktailmanager.ui.shopping.ShoppingScreen
 import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
@@ -133,8 +139,28 @@ fun CocktailApp(
         }
     )
     val transferState by transferViewModel.uiState.collectAsStateWithLifecycle()
+
+    val shelvesViewModel: BarShelvesViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { BarShelvesViewModel(repository) }
+        }
+    )
+    val shelvesState by shelvesViewModel.uiState.collectAsStateWithLifecycle()
+
     var showBackupSheet by rememberSaveable { mutableStateOf(false) }
     var pendingSaveBackupJson by remember { mutableStateOf<String?>(null) }
+
+    var showShelfSwitcher by rememberSaveable { mutableStateOf(false) }
+    var showCreateShelfDialog by rememberSaveable { mutableStateOf(false) }
+    var duplicateSourceShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var renamingShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val shelvesById = remember(shelvesState.shelves) {
+        shelvesState.shelves.associateBy { it.id }
+    }
+    val renamingShelf = renamingShelfId?.let { shelvesById[it] }
+    val deletingShelf = deletingShelfId?.let { shelvesById[it] }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(ShareFileHelper.JSON_MIME_TYPE)
@@ -189,6 +215,16 @@ fun CocktailApp(
         if (result == SnackbarResult.ActionPerformed && feedback.openCocktailId != null) {
             navController.navigate(Routes.detail(feedback.openCocktailId))
         }
+    }
+
+    LaunchedEffect(shelvesState.statusMessage) {
+        val message = shelvesState.statusMessage ?: return@LaunchedEffect
+        shelvesViewModel.dismissStatusMessage()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            message = message,
+            duration = SnackbarDuration.Short
+        )
     }
 
     val topLevelRoutes = TopLevelTab.entries.map { it.route }.toSet()
@@ -264,7 +300,8 @@ fun CocktailApp(
                     onToggleDarkMode = onToggleDarkMode,
                     onOpenBackupClick = { showBackupSheet = true },
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
-                    onCreateRecipeClick = { navController.navigate(Routes.editor()) }
+                    onCreateRecipeClick = { navController.navigate(Routes.editor()) },
+                    onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
 
@@ -278,7 +315,8 @@ fun CocktailApp(
                     viewModel = vm,
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
-                    onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) }
+                    onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) },
+                    onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
 
@@ -293,7 +331,8 @@ fun CocktailApp(
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onGoToMyBar = { navigateToTab(TopLevelTab.MY_BAR) },
-                    onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) }
+                    onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) },
+                    onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
 
@@ -306,7 +345,8 @@ fun CocktailApp(
                 MyBarScreen(
                     viewModel = vm,
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
-                    onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) }
+                    onGoToCanMake = { navigateToTab(TopLevelTab.CAN_MAKE) },
+                    onOpenShelfSwitcher = { showShelfSwitcher = true }
                 )
             }
 
@@ -361,6 +401,95 @@ fun CocktailApp(
                 )
             }
         }
+    }
+
+    if (showShelfSwitcher) {
+        BarShelfSwitcherBottomSheet(
+            shelves = shelvesState.shelves,
+            onDismiss = { showShelfSwitcher = false },
+            onSelectShelf = shelvesViewModel::selectShelf,
+            onRequestCreateShelf = {
+                showShelfSwitcher = false
+                duplicateSourceShelfId = null
+                showCreateShelfDialog = true
+            },
+            onRequestDuplicateShelf = { shelf ->
+                showShelfSwitcher = false
+                duplicateSourceShelfId = shelf.id
+                showCreateShelfDialog = true
+            },
+            onRequestRenameShelf = { shelf ->
+                showShelfSwitcher = false
+                renamingShelfId = shelf.id
+            },
+            onRequestDeleteShelf = { shelf ->
+                showShelfSwitcher = false
+                deletingShelfId = shelf.id
+            }
+        )
+    }
+
+    if (showCreateShelfDialog) {
+        CreateBarShelfDialog(
+            existingShelves = shelvesState.shelves,
+            initialCopyFromShelfId = duplicateSourceShelfId,
+            onDismiss = {
+                showCreateShelfDialog = false
+                duplicateSourceShelfId = null
+            },
+            onCreate = { name, copyFromShelfId, onError ->
+                shelvesViewModel.createShelf(
+                    name = name,
+                    copyFromShelfId = copyFromShelfId
+                ) { result ->
+                    when (result) {
+                        is ShelfOperationResult.Success -> {
+                            showCreateShelfDialog = false
+                            duplicateSourceShelfId = null
+                        }
+                        is ShelfOperationResult.DuplicateName -> {
+                            onError("\"${result.existingName}\" already exists.")
+                        }
+                        is ShelfOperationResult.Invalid -> {
+                            onError(result.message)
+                        }
+                        ShelfOperationResult.CannotDeleteLastShelf -> Unit
+                    }
+                }
+            }
+        )
+    }
+
+    if (renamingShelf != null) {
+        RenameBarShelfDialog(
+            shelf = renamingShelf,
+            existingShelves = shelvesState.shelves,
+            onDismiss = { renamingShelfId = null },
+            onRename = { newName, onError ->
+                shelvesViewModel.renameShelf(renamingShelf, newName) { result ->
+                    when (result) {
+                        is ShelfOperationResult.Success -> renamingShelfId = null
+                        is ShelfOperationResult.DuplicateName -> {
+                            onError("\"${result.existingName}\" already exists.")
+                        }
+                        is ShelfOperationResult.Invalid -> onError(result.message)
+                        ShelfOperationResult.CannotDeleteLastShelf -> Unit
+                    }
+                }
+            }
+        )
+    }
+
+    if (deletingShelf != null) {
+        DeleteBarShelfDialog(
+            shelf = deletingShelf,
+            onDismiss = { deletingShelfId = null },
+            onConfirmDelete = {
+                shelvesViewModel.deleteShelf(deletingShelf) {
+                    deletingShelfId = null
+                }
+            }
+        )
     }
 
     if (showBackupSheet) {

@@ -1,0 +1,129 @@
+name: Build & Release Android
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_github_release:
+        description: 'Publish a GitHub Release with the signed APK'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Optional tag name for manual release (defaults to v<versionName>)'
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Test, Sign & Package Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "$KEYSTORE_BASE64" ] && missing+=("KEYSTORE_BASE64")
+          [ -z "$KEYSTORE_PASSWORD" ] && missing+=("KEYSTORE_PASSWORD")
+          [ -z "$KEY_ALIAS" ] && missing+=("KEY_ALIAS")
+          [ -z "$KEY_PASSWORD" ] && missing+=("KEY_PASSWORD")
+          if [ ${#missing[@]} -ne 0 ]; then
+            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Decode release keystore to runner temp directory
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
+          chmod 600 "${{ runner.temp }}/release-keystore.jks"
+
+      - name: Run unit tests and build signed AAB & APK
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release-keystore.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release-keystore.jks"
+
+      - name: Prepare versioned release outputs
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="release"
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG_NAME="${{ inputs.release_tag }}"
+          else
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          OUT_DIR="${{ runner.temp }}/release-outputs"
+          mkdir -p "$OUT_DIR"
+          cp app/build/outputs/apk/release/app-release.apk "${OUT_DIR}/CocktailManager-${TAG_NAME}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "${OUT_DIR}/CocktailManager-${TAG_NAME}.aab"
+
+      - name: Upload Play Store AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cocktail-manager-aab-${{ steps.version.outputs.tag_name }}
+          path: ${{ runner.temp }}/release-outputs/CocktailManager-${{ steps.version.outputs.tag_name }}.aab
+          retention-days: 30
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cocktail-manager-apk-${{ steps.version.outputs.tag_name }}
+          path: ${{ runner.temp }}/release-outputs/CocktailManager-${{ steps.version.outputs.tag_name }}.apk
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_github_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: Cocktail Manager ${{ steps.version.outputs.tag_name }}
+          generate_release_notes: true
+          # Only attach the installable .apk to public GitHub Releases (the Play Store .aab is uploaded as a workflow artifact above).
+          # To also attach the .aab to public Releases, add `${{ runner.temp }}/release-outputs/CocktailManager-${{ steps.version.outputs.tag_name }}.aab` under `files:`.
+          files: |
+            ${{ runner.temp }}/release-outputs/CocktailManager-${{ steps.version.outputs.tag_name }}.apk

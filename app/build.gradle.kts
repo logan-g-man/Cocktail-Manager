@@ -32,12 +32,16 @@ android {
 
     signingConfigs {
         val storeFilePath = keystoreProperties.getProperty("storeFile")
+            ?: providers.environmentVariable("KEYSTORE_FILE").orNull
         if (!storeFilePath.isNullOrBlank()) {
             create("release") {
                 storeFile = rootProject.file(storeFilePath)
                 storePassword = keystoreProperties.getProperty("storePassword")
+                    ?: providers.environmentVariable("KEYSTORE_PASSWORD").orNull
                 keyAlias = keystoreProperties.getProperty("keyAlias")
+                    ?: providers.environmentVariable("KEY_ALIAS").orNull
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                    ?: providers.environmentVariable("KEY_PASSWORD").orNull
             }
         }
     }

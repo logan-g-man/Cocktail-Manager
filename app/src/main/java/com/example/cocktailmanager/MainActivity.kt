@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     StartupPhase.READY -> {
                         CocktailApp(
                             repository = repository,
+                            explorePreferences = displayPreferences,
                             shoppingPreferences = shoppingPreferences,
                             isDarkMode = isDarkMode,
                             onToggleDarkMode = themePreferences::toggleDarkMode,

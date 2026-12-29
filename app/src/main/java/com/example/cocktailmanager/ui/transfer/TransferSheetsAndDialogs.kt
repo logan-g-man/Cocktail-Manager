@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -39,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.example.cocktailmanager.data.local.SeedData
 import com.example.cocktailmanager.data.transfer.ImportMode
 import com.example.cocktailmanager.data.transfer.ImportPreview
+import com.example.cocktailmanager.ui.components.bottomSheetVerticalScroll
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,7 +59,7 @@ fun BackupAndImportBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .bottomSheetVerticalScroll()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -176,9 +175,11 @@ fun ShareRecipeBottomSheet(
     onDismiss: () -> Unit,
     onShareAsText: () -> Unit,
     onShareAsFile: () -> Unit,
-    hasCustomPhoto: Boolean = false
+    hasCustomPhoto: Boolean = false,
+    recipeCount: Int = 1
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isBulk = recipeCount > 1
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -192,7 +193,7 @@ fun ShareRecipeBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Share $recipeName",
+                text = if (isBulk) "Share $recipeCount Recipes" else "Share $recipeName",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
@@ -202,7 +203,11 @@ fun ShareRecipeBottomSheet(
             TransferActionCard(
                 icon = Icons.AutoMirrored.Rounded.TextSnippet,
                 title = "Share as Text",
-                subtitle = "Readable recipe for messages, notes, or email",
+                subtitle = if (isBulk) {
+                    "Readable list of all $recipeCount recipes for messages, notes, or email"
+                } else {
+                    "Readable recipe for messages, notes, or email"
+                },
                 enabled = true,
                 onClick = {
                     onDismiss()
@@ -212,8 +217,12 @@ fun ShareRecipeBottomSheet(
 
             TransferActionCard(
                 icon = Icons.Rounded.Description,
-                title = "Share Recipe File (.json)",
-                subtitle = "Importable file another Cocktail Manager user can tap to add",
+                title = if (isBulk) "Share Recipes File (.json)" else "Share Recipe File (.json)",
+                subtitle = if (isBulk) {
+                    "Importable file another Cocktail Manager user can tap to add all $recipeCount recipes"
+                } else {
+                    "Importable file another Cocktail Manager user can tap to add"
+                },
                 enabled = true,
                 onClick = {
                     onDismiss()
@@ -223,7 +232,11 @@ fun ShareRecipeBottomSheet(
 
             Text(
                 text = if (hasCustomPhoto) {
-                    "Shared .json recipe files include ingredients, steps, and your custom cocktail photo."
+                    if (isBulk) {
+                        "Shared .json recipe files include ingredients, steps, and custom cocktail photos."
+                    } else {
+                        "Shared .json recipe files include ingredients, steps, and your custom cocktail photo."
+                    }
                 } else {
                     "Shared .json recipe files include ingredients, steps, and glassware style."
                 },
@@ -246,16 +259,17 @@ fun ImportPreviewDialog(
 ) {
     val payload = preview.payload
     val isSingleRecipe = payload.isSingleRecipeShare
+    val isMultiRecipeShare = payload.isMultiRecipeShare
     val singleRecipe = payload.recipes.firstOrNull()
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = {
             Text(
-                text = if (isSingleRecipe && singleRecipe != null) {
-                    "Import \"${singleRecipe.name}\"?"
-                } else {
-                    "Import Backup?"
+                text = when {
+                    isSingleRecipe && singleRecipe != null -> "Import \"${singleRecipe.name}\"?"
+                    isMultiRecipeShare -> "Import ${payload.recipes.size} Recipes?"
+                    else -> "Import Backup?"
                 }
             )
         },
@@ -264,9 +278,18 @@ fun ImportPreviewDialog(
                 if (isSingleRecipe && singleRecipe != null) {
                     val ingredientCount = singleRecipe.ingredients.size
                     val ingredientLabel = if (ingredientCount == 1) "ingredient" else "ingredients"
-                    val photoSuffix = if (singleRecipe.embeddedPhotoBase64 != null) " • Custom photo" else ""
+                    val summaryParts = buildList {
+                        if (singleRecipe.styles.isNotEmpty()) {
+                            add(singleRecipe.styles.joinToString(" / "))
+                        }
+                        add(singleRecipe.glassware.displayName)
+                        add("$ingredientCount $ingredientLabel")
+                        if (singleRecipe.embeddedPhotoBase64 != null) {
+                            add("Custom photo")
+                        }
+                    }
                     Text(
-                        text = "${singleRecipe.category.displayName} • ${singleRecipe.glassware.displayName} • $ingredientCount $ingredientLabel$photoSuffix",
+                        text = summaryParts.joinToString(" • "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -345,22 +368,28 @@ fun ImportPreviewDialog(
                     ImportModeOption(
                         selected = selectedMode == ImportMode.MERGE_UPDATE,
                         title = "Merge & update (Recommended)",
-                        subtitle = "Adds new recipes, updates matching recipes & favorites, and merges bar shelves without deleting extra local items.",
+                        subtitle = if (isMultiRecipeShare) {
+                            "Adds new recipes and updates any matching recipes without deleting your existing collection."
+                        } else {
+                            "Adds new recipes, updates matching recipes & favorites, and merges bar shelves without deleting extra local items."
+                        },
                         enabled = !isBusy,
                         onClick = { onSelectMode(ImportMode.MERGE_UPDATE) }
                     )
 
-                    ImportModeOption(
-                        selected = selectedMode == ImportMode.REPLACE_ALL,
-                        title = "Replace everything",
-                        subtitle = "Clears your current recipes, shelves, and bar inventory and restores this exact backup snapshot.",
-                        enabled = !isBusy && (
-                            totalRecipes > 0 ||
-                                preview.totalInventoryCount > 0 ||
-                                preview.shelfCount > 0
-                            ),
-                        onClick = { onSelectMode(ImportMode.REPLACE_ALL) }
-                    )
+                    if (!isMultiRecipeShare) {
+                        ImportModeOption(
+                            selected = selectedMode == ImportMode.REPLACE_ALL,
+                            title = "Replace everything",
+                            subtitle = "Clears your current recipes, shelves, and bar inventory and restores this exact backup snapshot.",
+                            enabled = !isBusy && (
+                                totalRecipes > 0 ||
+                                    preview.totalInventoryCount > 0 ||
+                                    preview.shelfCount > 0
+                                ),
+                            onClick = { onSelectMode(ImportMode.REPLACE_ALL) }
+                        )
+                    }
                 }
             }
         },

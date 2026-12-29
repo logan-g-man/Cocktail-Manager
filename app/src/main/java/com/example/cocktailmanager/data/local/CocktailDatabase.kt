@@ -9,11 +9,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.cocktailmanager.data.local.dao.BarShelfDao
 import com.example.cocktailmanager.data.local.dao.CocktailDao
+import com.example.cocktailmanager.data.local.dao.CustomStyleDao
 import com.example.cocktailmanager.data.local.dao.IngredientDao
 import com.example.cocktailmanager.data.local.entity.BarShelfEntity
 import com.example.cocktailmanager.data.local.entity.BarShelfIngredientCrossRef
 import com.example.cocktailmanager.data.local.entity.CocktailEntity
 import com.example.cocktailmanager.data.local.entity.CocktailIngredientCrossRef
+import com.example.cocktailmanager.data.local.entity.CustomStyleEntity
 import com.example.cocktailmanager.data.local.entity.IngredientEntity
 
 @Database(
@@ -22,9 +24,10 @@ import com.example.cocktailmanager.data.local.entity.IngredientEntity
         IngredientEntity::class,
         CocktailIngredientCrossRef::class,
         BarShelfEntity::class,
-        BarShelfIngredientCrossRef::class
+        BarShelfIngredientCrossRef::class,
+        CustomStyleEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -33,6 +36,7 @@ abstract class CocktailDatabase : RoomDatabase() {
     abstract fun cocktailDao(): CocktailDao
     abstract fun ingredientDao(): IngredientDao
     abstract fun barShelfDao(): BarShelfDao
+    abstract fun customStyleDao(): CustomStyleDao
 
     companion object {
         @Volatile
@@ -108,6 +112,48 @@ abstract class CocktailDatabase : RoomDatabase() {
             }
         }
 
+        private val BACKFILL_EMPTY_STYLES_SQL = """
+            UPDATE cocktails SET styles = CASE category
+                WHEN 'CLASSIC' THEN 'Classic'
+                WHEN 'REFRESHING' THEN 'Refreshing'
+                WHEN 'SPIRIT_FORWARD' THEN 'Spirit-Forward'
+                WHEN 'SOUR' THEN 'Sour'
+                WHEN 'TROPICAL' THEN 'Tropical'
+                WHEN 'SPRITZ' THEN 'Spritz & Bubbly'
+                ELSE 'Classic'
+            END
+            WHERE styles = ''
+        """.trimIndent()
+
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cocktails ADD COLUMN styles TEXT NOT NULL DEFAULT ''")
+                db.execSQL(BACKFILL_EMPTY_STYLES_SQL)
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_styles` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `normalizedName` TEXT NOT NULL,
+                        `defaultColor` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_custom_styles_normalizedName`
+                    ON `custom_styles` (`normalizedName`)
+                    """.trimIndent()
+                )
+            }
+        }
+
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(BACKFILL_EMPTY_STYLES_SQL)
+            }
+        }
+
         fun getInstance(context: Context): CocktailDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -115,7 +161,13 @@ abstract class CocktailDatabase : RoomDatabase() {
                     CocktailDatabase::class.java,
                     "cocktail_manager.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

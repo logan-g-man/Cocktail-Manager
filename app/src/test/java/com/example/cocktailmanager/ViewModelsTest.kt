@@ -6,6 +6,7 @@ import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.repository.StarterImportResult
+import com.example.cocktailmanager.data.repository.StyleOperationResult
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
 import com.example.cocktailmanager.data.transfer.BarShelfExportItem
 import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
@@ -20,11 +21,14 @@ import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
+import com.example.cocktailmanager.domain.model.CocktailSearchEngine
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.resolvePrimaryBuiltInCategory
 import com.example.cocktailmanager.ui.canmake.CanMakeViewModel
 import com.example.cocktailmanager.ui.detail.CocktailDetailViewModel
 import com.example.cocktailmanager.ui.editor.RecipeEditorViewModel
@@ -32,9 +36,13 @@ import com.example.cocktailmanager.ui.explore.ExploreScope
 import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
 import com.example.cocktailmanager.ui.mybar.findSimilarIngredients
+import com.example.cocktailmanager.ui.components.categoryDefaultColors
+import com.example.cocktailmanager.ui.settings.ExplorePreferencesStore
 import com.example.cocktailmanager.ui.shelves.BarShelvesViewModel
+import com.example.cocktailmanager.ui.shopping.ShoppingSortOrder
 import com.example.cocktailmanager.ui.shopping.ShoppingStateStore
 import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
+import com.example.cocktailmanager.ui.styles.ManageStylesViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -253,6 +261,31 @@ class ViewModelsTest {
 
         val readyNames = vm.uiState.value.readyToMake.map { it.cocktail.name }
         assertTrue("Expected Screwdriver to be ready, got $readyNames", "Screwdriver" in readyNames)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `can make view model sorts ready cocktails alphabetically regardless of ingredient count`() = runTest {
+        repository.seedIfEmpty()
+        val vm = CanMakeViewModel(repository)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect() }
+
+        // Stock several common ingredients so multiple cocktails of different ingredient counts are ready
+        listOf("Gin", "Vodka", "Lime Juice", "Lemon Juice", "Orange Juice", "Simple Syrup", "Dry Vermouth")
+            .forEach { repository.markOnHandByName(it, true) }
+        advanceUntilIdle()
+
+        val readyNames = vm.uiState.value.readyToMake.map { it.cocktail.name }
+        assertTrue("Expected multiple ready cocktails, got $readyNames", readyNames.size >= 3)
+        assertEquals(readyNames.sortedBy { it.lowercase() }, readyNames)
+
+        val almost = vm.uiState.value.almostThere
+        val expectedAlmost = almost.sortedWith(
+            compareBy<com.example.cocktailmanager.domain.model.CocktailMatch> { it.missingCount }
+                .thenBy { it.cocktail.name.lowercase() }
+        )
+        assertEquals(expectedAlmost.map { it.cocktail.name }, almost.map { it.cocktail.name })
 
         collectJob.cancel()
     }
@@ -525,7 +558,7 @@ class ViewModelsTest {
 
         assertTrue(vm.uiState.value.allIngredients.none { it.id == customSpiritId })
         val updatedCocktail = repository.getCocktail(cocktailId)
-        assertEquals("Mixed", updatedCocktail?.baseSpirit)
+        assertEquals("", updatedCocktail?.baseSpirit)
         assertEquals(listOf("Lime Juice"), updatedCocktail?.ingredients?.map { it.ingredient.name })
 
         collectJob.cancel()
@@ -1024,15 +1057,518 @@ class ViewModelsTest {
         assertTrue("Expected merged target to remain on hand on My Bar", limeJuice.isOnHand)
         collectJob.cancel()
     }
+
+    @Test
+    fun `shopping always shows all alphabetical with interactive inclusive needed filter and manual ingredients`() = runTest {
+        repository.seedIfEmpty()
+        // Make Martini fully owned (0 missing) so we can verify always-All + Needed filter behavior
+        repository.markOnHandByName("Gin", true)
+        repository.markOnHandByName("Dry Vermouth", true)
+        val negroniId = repository.findCocktailIdByName("Negroni")
+        val daiquiriId = repository.findCocktailIdByName("Daiquiri")
+        val martiniId = repository.findCocktailIdByName("Martini")
+        repository.toggleFavorite(negroniId, true)
+
+        val store = InMemoryShoppingStore()
+        val vm = ShoppingViewModel(repository, store)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect() }
+        advanceUntilIdle()
+
+        // Always shows All cocktails alphabetically by default, including already-makeable Martini
+        assertEquals(ShoppingSortOrder.ALPHABETICAL, vm.uiState.value.sortOrder)
+        assertNull(vm.uiState.value.maxMissingIngredients)
+        assertTrue(vm.uiState.value.cocktailItems.any { it.cocktail.id == martiniId && it.alreadyMakeable })
+        val initialNames = vm.uiState.value.cocktailItems.map { it.cocktail.name }
+        assertEquals(initialNames.sortedBy { it.lowercase() }, initialNames)
+
+        // Favorites-only filter narrows to favorited cocktails
+        vm.onToggleFavoritesOnly()
+        advanceUntilIdle()
+        assertEquals(listOf("Negroni"), vm.uiState.value.cocktailItems.map { it.cocktail.name })
+        vm.onToggleFavoritesOnly()
+        advanceUntilIdle()
+
+        // Interactive Needed stepper: + goes null -> 1 -> 2 -> 3 (inclusive 1..3)
+        vm.incrementMaxMissingIngredients()
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.maxMissingIngredients)
+        assertTrue(vm.uiState.value.cocktailItems.all { it.missingIngredients.size == 1 })
+
+        vm.incrementMaxMissingIngredients()
+        vm.incrementMaxMissingIngredients()
+        advanceUntilIdle()
+        assertEquals(3, vm.uiState.value.maxMissingIngredients)
+        assertTrue(vm.uiState.value.cocktailItems.all { it.missingIngredients.size in 1..3 })
+        assertTrue(vm.uiState.value.cocktailItems.any { it.cocktail.id == negroniId })
+        assertTrue(vm.uiState.value.cocktailItems.none { it.cocktail.id == martiniId })
+
+        // Decrementing down to 1 and once more clears back to null (Any)
+        vm.decrementMaxMissingIngredients()
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.maxMissingIngredients)
+        vm.onMaxMissingIngredientsChange(1)
+        vm.decrementMaxMissingIngredients()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.maxMissingIngredients)
+
+        // Sort by fewest missing places non-makeable fewest-missing items in ascending order
+        vm.onSortOrderChange(ShoppingSortOrder.FEWEST_MISSING)
+        advanceUntilIdle()
+        val nonMakeableCounts = vm.uiState.value.cocktailItems
+            .filterNot { it.alreadyMakeable }
+            .map { it.missingIngredients.size }
+        assertEquals(nonMakeableCounts.sorted(), nonMakeableCounts)
+
+        // Sort by favorites first puts Negroni first
+        vm.onSortOrderChange(ShoppingSortOrder.FAVORITES_FIRST)
+        advanceUntilIdle()
+        assertEquals(negroniId, vm.uiState.value.cocktailItems.first().cocktail.id)
+
+        // Selecting a cocktail returns true and pins it to top
+        vm.onSortOrderChange(ShoppingSortOrder.ALPHABETICAL)
+        advanceUntilIdle()
+        assertTrue(vm.toggleCocktailSelected(daiquiriId))
+        advanceUntilIdle()
+        assertEquals(daiquiriId, vm.uiState.value.cocktailItems.first().cocktail.id)
+        assertEquals(1, vm.uiState.value.pinnedSelectedCount)
+
+        // Adding specific manual ingredients works alongside cocktails, including on-hand restock items
+        val ginId = vm.uiState.value.allIngredients.first { it.name == "Gin" }.id
+        val campariId = vm.uiState.value.allIngredients.first { it.name == "Campari" }.id
+        assertTrue(vm.toggleManualIngredient(ginId))
+        assertTrue(vm.toggleManualIngredient(campariId))
+        advanceUntilIdle()
+
+        val allItems = vm.uiState.value.shoppingGroups.flatMap { it.items }
+        val ginItem = allItems.first { it.ingredient.id == ginId }
+        assertTrue(ginItem.isManual)
+        assertTrue(ginItem.isAlreadyOnHand)
+        assertTrue(allItems.any { it.ingredient.id == campariId && it.isManual })
+
+        // Checking off and adding to bar removes checked manual items from manual list too
+        vm.toggleItemChecked(campariId)
+        advanceUntilIdle()
+        vm.addCheckedItemsToMyBar()
+        advanceUntilIdle()
+        assertTrue(campariId !in vm.uiState.value.manualIngredientIds)
+
+        // Clear shopping list clears both selected cocktails and manual items
+        vm.clearSelectedCocktails()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.selectedCocktails.isEmpty())
+        assertTrue(vm.uiState.value.manualIngredientIds.isEmpty())
+        assertTrue(!vm.uiState.value.hasAnyPlannedItems)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `explore view model supports bulk selection for favorite and delete actions`() = runTest {
+        repository.seedIfEmpty()
+        val vm = ExploreViewModel(repository)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect() }
+        advanceUntilIdle()
+
+        val negroniId = repository.findCocktailIdByName("Negroni")
+        val margaritaId = repository.findCocktailIdByName("Margarita")
+        val initialCount = vm.uiState.value.totalRecipeCount
+
+        vm.enterSelectionMode(negroniId)
+        vm.toggleCocktailSelection(margaritaId)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isSelectionMode)
+        assertEquals(setOf(negroniId, margaritaId), vm.uiState.value.selectedCocktailIds)
+        assertTrue(!vm.uiState.value.allSelectedAreFavorites)
+
+        // Bulk favorite both
+        var updatedCount = 0
+        var nowFav = false
+        vm.toggleFavoriteSelected { fav, count ->
+            updatedCount = count
+            nowFav = fav
+        }
+        advanceUntilIdle()
+        assertEquals(2, updatedCount)
+        assertTrue(nowFav)
+        assertTrue(!vm.uiState.value.isSelectionMode)
+        assertTrue(repository.getCocktail(negroniId)!!.isFavorite)
+        assertTrue(repository.getCocktail(margaritaId)!!.isFavorite)
+
+        // Re-select both to verify allSelectedAreFavorites & bulk delete
+        vm.enterSelectionMode(negroniId)
+        vm.toggleCocktailSelection(margaritaId)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.allSelectedAreFavorites)
+
+        var deletedCount = 0
+        vm.deleteSelectedCocktails { deletedCount = it }
+        advanceUntilIdle()
+        assertEquals(2, deletedCount)
+        assertTrue(!vm.uiState.value.isSelectionMode)
+        assertEquals(initialCount - 2, vm.uiState.value.totalRecipeCount)
+        assertNull(repository.getCocktail(negroniId))
+        assertNull(repository.getCocktail(margaritaId))
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `recipe editor allows blank base spirit and accepts liqueurs as base spirit or liqueur`() = runTest {
+        repository.seedIfEmpty()
+
+        // 1. New recipe with blank base spirit saves as empty string (no fallback to "Mixed" or inferred spirit)
+        val createVm = RecipeEditorViewModel(cocktailId = null, repository = repository)
+        val createJob = launch(UnconfinedTestDispatcher(testScheduler)) { createVm.uiState.collect() }
+        advanceUntilIdle()
+
+        createVm.onNameChange("Garden Mocktail")
+        createVm.onBaseSpiritChange("")
+        val rowId = createVm.uiState.value.ingredients.first().rowId
+        createVm.updateIngredientName(rowId, "Lime Juice")
+        createVm.updateIngredientAmount(rowId, "1 oz")
+        val stepId = createVm.uiState.value.steps.first().rowId
+        createVm.updateStepText(stepId, "Shake with ice.")
+
+        var savedNoBaseId: Long? = null
+        createVm.save { savedNoBaseId = it }
+        advanceUntilIdle()
+
+        assertNotNull(savedNoBaseId)
+        assertEquals("", repository.getCocktail(savedNoBaseId!!)!!.baseSpirit)
+        createJob.cancel()
+
+        // 2. Deleting base spirit on an existing recipe saves as empty string
+        val negroniId = repository.findCocktailIdByName("Negroni")
+        val editVm = RecipeEditorViewModel(cocktailId = negroniId, repository = repository)
+        val editJob = launch(UnconfinedTestDispatcher(testScheduler)) { editVm.uiState.collect() }
+        advanceUntilIdle()
+
+        editVm.onBaseSpiritChange("")
+        var updatedId: Long? = null
+        editVm.save { updatedId = it }
+        advanceUntilIdle()
+
+        assertEquals(negroniId, updatedId)
+        assertEquals("", repository.getCocktail(negroniId)!!.baseSpirit)
+        editJob.cancel()
+
+        // 3. Selecting a LIQUEURS ingredient (Campari) as base spirit / liqueur succeeds
+        val liqueurVm = RecipeEditorViewModel(cocktailId = null, repository = repository)
+        val liqueurJob = launch(UnconfinedTestDispatcher(testScheduler)) { liqueurVm.uiState.collect() }
+        advanceUntilIdle()
+
+        assertTrue(liqueurVm.uiState.value.knownBaseOptions.any { it.name == "Campari" })
+        liqueurVm.onNameChange("Campari Soda")
+        liqueurVm.onBaseSpiritChange("Campari")
+        val liqRowId = liqueurVm.uiState.value.ingredients.first().rowId
+        liqueurVm.updateIngredientName(liqRowId, "Campari")
+        liqueurVm.updateIngredientAmount(liqRowId, "2 oz")
+        val liqStepId = liqueurVm.uiState.value.steps.first().rowId
+        liqueurVm.updateStepText(liqStepId, "Build over ice.")
+
+        var savedLiqueurId: Long? = null
+        liqueurVm.save { savedLiqueurId = it }
+        advanceUntilIdle()
+
+        assertNotNull(savedLiqueurId)
+        assertNull(liqueurVm.uiState.value.baseSpiritError)
+        assertEquals("Campari", repository.getCocktail(savedLiqueurId!!)!!.baseSpirit)
+        liqueurJob.cancel()
+    }
+
+    @Test
+    fun `every cocktail style has unique default container and accent colors in light and dark themes`() {
+        val categories = CocktailCategory.entries
+        listOf(false, true).forEach { isDark ->
+            val pairs = categories.map { categoryDefaultColors(it, isDark) }
+            assertEquals(
+                "Expected unique container colors for isDark=$isDark",
+                categories.size,
+                pairs.map { it.container }.toSet().size
+            )
+            assertEquals(
+                "Expected unique accent colors for isDark=$isDark",
+                categories.size,
+                pairs.map { it.accent }.toSet().size
+            )
+        }
+    }
+
+    @Test
+    fun recipeEditorSupportsOptionalMultiStylesAndCustomStyleCrud() = runTest {
+        val repo = FakeCocktailRepository()
+        repo.addIngredient("Mezcal", IngredientCategory.SPIRITS, isOnHand = true)
+        repo.addIngredient("Lime Juice", IngredientCategory.JUICES_MIXERS, isOnHand = true)
+
+        val editorVm = RecipeEditorViewModel(cocktailId = null, repository = repo)
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) { editorVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        // New recipes start with no styles selected (Option A — optional styles)
+        assertEquals(emptyList<String>(), editorVm.uiState.value.selectedStyles)
+        assertNull(editorVm.uiState.value.primaryStyleName)
+
+        // Tapping a style selects just that style; tapping again cleanly deselects down to empty
+        editorVm.onToggleStyle(CocktailCategory.SOUR.displayName)
+        advanceUntilIdle()
+        assertEquals(listOf(CocktailCategory.SOUR.displayName), editorVm.uiState.value.selectedStyles)
+        editorVm.onToggleStyle(CocktailCategory.SOUR.displayName)
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), editorVm.uiState.value.selectedStyles)
+
+        // Duplicate against built-in style is rejected
+        var duplicateBuiltIn: StyleOperationResult? = null
+        editorVm.createCustomStyle("Sour", DrinkColor.RUBY) { duplicateBuiltIn = it }
+        advanceUntilIdle()
+        assertTrue(duplicateBuiltIn is StyleOperationResult.DuplicateName)
+
+        // Create a custom style with default color; it auto-selects and appears in availableStyles
+        var createResult: StyleOperationResult? = null
+        editorVm.createCustomStyle("Smoky", DrinkColor.ESPRESSO) { createResult = it }
+        advanceUntilIdle()
+        assertTrue(createResult is StyleOperationResult.Success)
+        val smokyStyle = (createResult as StyleOperationResult.Success).style
+        assertEquals(listOf("Smoky"), editorVm.uiState.value.selectedStyles)
+        assertTrue(editorVm.uiState.value.availableStyles.any { it.name == "Smoky" && it.customColor == DrinkColor.ESPRESSO })
+
+        // Duplicate against existing custom style is rejected
+        var duplicateCustom: StyleOperationResult? = null
+        editorVm.createCustomStyle("smoky", DrinkColor.RUBY) { duplicateCustom = it }
+        advanceUntilIdle()
+        assertTrue(duplicateCustom is StyleOperationResult.DuplicateName)
+
+        // Add a second style — Smoky remains primary so Auto icon color uses Smoky's default color
+        editorVm.onToggleStyle(CocktailCategory.TROPICAL.displayName)
+        advanceUntilIdle()
+        assertEquals(listOf("Smoky", CocktailCategory.TROPICAL.displayName), editorVm.uiState.value.selectedStyles)
+        assertEquals(DrinkColor.ESPRESSO, editorVm.uiState.value.resolvedAutoIconColor)
+
+        // Save recipe and verify persisted styles + resolved icon color
+        editorVm.onNameChange("Smoky Island")
+        editorVm.onBaseSpiritChange("Mezcal")
+        val rowId = editorVm.uiState.value.ingredients.first().rowId
+        editorVm.updateIngredientName(rowId, "Mezcal")
+        editorVm.updateIngredientAmount(rowId, "2 oz")
+        editorVm.updateStepText(editorVm.uiState.value.steps.first().rowId, "Shake with ice")
+
+        var savedId: Long? = null
+        editorVm.save { savedId = it }
+        advanceUntilIdle()
+
+        assertNotNull(savedId)
+        val saved = repo.getCocktail(savedId!!)!!
+        assertEquals(listOf("Smoky", "Tropical"), saved.styles)
+        assertEquals(DrinkColor.ESPRESSO, saved.primaryStyleColor)
+        assertEquals(DrinkColor.ESPRESSO, saved.resolvedIconColor)
+
+        // Search engine matches secondary & custom styles
+        assertNotNull(CocktailSearchEngine.evaluateCocktail(saved, "Smoky"))
+        assertNotNull(CocktailSearchEngine.evaluateCocktail(saved, "Tropical"))
+
+        // Re-opening in edit mode restores all selected styles, and editing the style updates form + persisted cocktail
+        val editVm = RecipeEditorViewModel(cocktailId = savedId, repository = repo)
+        val editJob = launch(UnconfinedTestDispatcher(testScheduler)) { editVm.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(listOf("Smoky", "Tropical"), editVm.uiState.value.selectedStyles)
+        assertEquals(DrinkColor.ESPRESSO, editVm.uiState.value.resolvedAutoIconColor)
+
+        var updateResult: StyleOperationResult? = null
+        editVm.updateCustomStyle(smokyStyle, "Charred", DrinkColor.INDIGO) { updateResult = it }
+        advanceUntilIdle()
+        assertTrue(updateResult is StyleOperationResult.Success)
+        assertEquals(listOf("Charred", "Tropical"), editVm.uiState.value.selectedStyles)
+        assertEquals(DrinkColor.INDIGO, editVm.uiState.value.resolvedAutoIconColor)
+        assertEquals(listOf("Charred", "Tropical"), repo.getCocktail(savedId)!!.styles)
+
+        // Deleting the custom style removes it from both the open editor and persisted cocktail
+        val charredStyle = (updateResult as StyleOperationResult.Success).style
+        editVm.deleteCustomStyle(charredStyle)
+        advanceUntilIdle()
+        assertEquals(listOf("Tropical"), editVm.uiState.value.selectedStyles)
+        assertEquals(listOf("Tropical"), repo.getCocktail(savedId)!!.styles)
+
+        // Saving a recipe with 0 styles is allowed and persists as empty list
+        val stylelessVm = RecipeEditorViewModel(cocktailId = null, repository = repo)
+        val stylelessJob = launch(UnconfinedTestDispatcher(testScheduler)) { stylelessVm.uiState.collect {} }
+        advanceUntilIdle()
+        stylelessVm.onNameChange("House Special")
+        val sRow = stylelessVm.uiState.value.ingredients.first().rowId
+        stylelessVm.updateIngredientName(sRow, "Mezcal")
+        stylelessVm.updateIngredientAmount(sRow, "2 oz")
+        var stylelessId: Long? = null
+        stylelessVm.save { stylelessId = it }
+        advanceUntilIdle()
+        assertNotNull(stylelessId)
+        assertEquals(emptyList<String>(), repo.getCocktail(stylelessId!!)!!.styles)
+
+        stylelessJob.cancel()
+        editJob.cancel()
+        collectJob.cancel()
+    }
+
+    @Test
+    fun manageStylesViewModelTracksUsageAndSupportsFullCrud() = runTest {
+        val repo = FakeCocktailRepository()
+        val manageVm = ManageStylesViewModel(repo)
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { manageVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        var createRes: StyleOperationResult? = null
+        manageVm.createStyle("Dessert", DrinkColor.CREAM) { createRes = it }
+        advanceUntilIdle()
+        assertTrue(createRes is StyleOperationResult.Success)
+        val dessert = (createRes as StyleOperationResult.Success).style
+
+        val cocktailId = repo.saveCocktail(
+            CocktailDraft(
+                name = "Espresso Velvet",
+                description = "",
+                category = CocktailCategory.CLASSIC,
+                styles = listOf("Dessert"),
+                baseSpirit = "Vodka",
+                glassware = GlasswareType.COUPE,
+                garnish = "",
+                instructions = listOf("Shake"),
+                ingredients = listOf(CocktailIngredientDraft("Vodka", IngredientCategory.SPIRITS, "2 oz"))
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(1, manageVm.uiState.value.usageCountFor("Dessert"))
+
+        // Rename & recolor cascades to recipes and updates usage counts
+        var updateRes: StyleOperationResult? = null
+        manageVm.updateStyle(dessert.id, "After Dinner", DrinkColor.ESPRESSO) { updateRes = it }
+        advanceUntilIdle()
+        assertTrue(updateRes is StyleOperationResult.Success)
+        assertEquals(0, manageVm.uiState.value.usageCountFor("Dessert"))
+        assertEquals(1, manageVm.uiState.value.usageCountFor("After Dinner"))
+        val renamedCocktail = repo.getCocktail(cocktailId)!!
+        assertEquals(listOf("After Dinner"), renamedCocktail.styles)
+        assertEquals(DrinkColor.ESPRESSO, renamedCocktail.resolvedIconColor)
+
+        // Delete removes style from cocktail (leaving empty styles list cleanly)
+        val updatedStyle = (updateRes as StyleOperationResult.Success).style
+        manageVm.deleteStyle(updatedStyle)
+        advanceUntilIdle()
+        assertTrue(manageVm.uiState.value.customStyles.isEmpty())
+        assertEquals(emptyList<String>(), repo.getCocktail(cocktailId)!!.styles)
+
+        job.cancel()
+    }
+
+    @Test
+    fun exploreFiltersByCustomAndSecondaryStyles() = runTest {
+        val repo = FakeCocktailRepository()
+        repo.createCustomStyle("Smoky", DrinkColor.ESPRESSO)
+        repo.saveCocktail(
+            CocktailDraft(
+                name = "Smoky Margarita",
+                description = "",
+                category = CocktailCategory.SOUR,
+                styles = listOf("Smoky", CocktailCategory.SOUR.displayName),
+                baseSpirit = "Mezcal",
+                glassware = GlasswareType.ROCKS,
+                garnish = "",
+                instructions = listOf("Shake"),
+                ingredients = listOf(CocktailIngredientDraft("Mezcal", IngredientCategory.SPIRITS, "2 oz"))
+            )
+        )
+        repo.saveCocktail(
+            CocktailDraft(
+                name = "Classic Martini",
+                description = "",
+                category = CocktailCategory.CLASSIC,
+                styles = listOf(CocktailCategory.CLASSIC.displayName),
+                baseSpirit = "Gin",
+                glassware = GlasswareType.MARTINI,
+                garnish = "",
+                instructions = listOf("Stir"),
+                ingredients = listOf(CocktailIngredientDraft("Gin", IngredientCategory.SPIRITS, "2 oz"))
+            )
+        )
+
+        val vm = ExploreViewModel(repo)
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.availableStyles.any { it.name == "Smoky" })
+
+        vm.onToggleStyleFilter("Smoky")
+        advanceUntilIdle()
+        assertEquals(listOf("Smoky Margarita"), vm.uiState.value.matches.map { it.cocktail.name })
+
+        vm.clearFilters()
+        vm.onToggleStyleFilter(CocktailCategory.SOUR)
+        advanceUntilIdle()
+        assertEquals(listOf("Smoky Margarita"), vm.uiState.value.matches.map { it.cocktail.name })
+
+        job.cancel()
+    }
+
+    @Test
+    fun exploreDefaultScopePersistsAcrossSessions() = runTest {
+        val repo = FakeCocktailRepository()
+        repo.seedIfEmpty()
+        val prefs = InMemoryExplorePreferencesStore()
+
+        val firstVm = ExploreViewModel(repo, prefs)
+        val job1 = launch(UnconfinedTestDispatcher(testScheduler)) { firstVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertEquals(ExploreScope.ALL, firstVm.uiState.value.selectedScope)
+        assertEquals(ExploreScope.ALL, firstVm.uiState.value.defaultScope)
+
+        // Long-hold "Favorites" -> set as default
+        firstVm.setDefaultScope(ExploreScope.FAVORITES)
+        advanceUntilIdle()
+        assertEquals(ExploreScope.FAVORITES, firstVm.uiState.value.defaultScope)
+        assertEquals(ExploreScope.FAVORITES, firstVm.uiState.value.selectedScope)
+        assertEquals(ExploreScope.FAVORITES, prefs.loadDefaultScope())
+        job1.cancel()
+
+        // New session opens directly to Favorites
+        val secondVm = ExploreViewModel(repo, prefs)
+        val job2 = launch(UnconfinedTestDispatcher(testScheduler)) { secondVm.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(ExploreScope.FAVORITES, secondVm.uiState.value.selectedScope)
+        assertEquals(ExploreScope.FAVORITES, secondVm.uiState.value.defaultScope)
+
+        // Long-hold "Can Make" -> set as default, then back to "All"
+        secondVm.setDefaultScope(ExploreScope.CAN_MAKE)
+        advanceUntilIdle()
+        assertEquals(ExploreScope.CAN_MAKE, prefs.loadDefaultScope())
+
+        secondVm.setDefaultScope(ExploreScope.ALL)
+        advanceUntilIdle()
+        assertEquals(ExploreScope.ALL, secondVm.uiState.value.defaultScope)
+        assertEquals(ExploreScope.ALL, secondVm.uiState.value.selectedScope)
+        assertEquals(ExploreScope.ALL, prefs.loadDefaultScope())
+        job2.cancel()
+    }
+}
+
+private class InMemoryExplorePreferencesStore(
+    private var defaultScope: ExploreScope = ExploreScope.ALL
+) : ExplorePreferencesStore {
+    override fun loadDefaultScope(): ExploreScope = defaultScope
+    override fun saveDefaultScope(scope: ExploreScope) {
+        defaultScope = scope
+    }
 }
 
 private class InMemoryShoppingStore : ShoppingStateStore {
     private val selected = mutableMapOf<Long, Set<Long>>()
+    private val manual = mutableMapOf<Long, Set<Long>>()
     private val checked = mutableMapOf<Long, Set<Long>>()
 
     override fun loadSelectedCocktailIds(shelfId: Long): Set<Long> = selected[shelfId].orEmpty()
     override fun saveSelectedCocktailIds(shelfId: Long, ids: Set<Long>) {
         selected[shelfId] = ids
+    }
+    override fun loadManualIngredientIds(shelfId: Long): Set<Long> = manual[shelfId].orEmpty()
+    override fun saveManualIngredientIds(shelfId: Long, ids: Set<Long>) {
+        manual[shelfId] = ids
     }
     override fun loadCheckedIngredientIds(shelfId: Long): Set<Long> = checked[shelfId].orEmpty()
     override fun saveCheckedIngredientIds(shelfId: Long, ids: Set<Long>) {
@@ -1040,6 +1576,7 @@ private class InMemoryShoppingStore : ShoppingStateStore {
     }
     override fun clearShelf(shelfId: Long) {
         selected.remove(shelfId)
+        manual.remove(shelfId)
         checked.remove(shelfId)
     }
 }
@@ -1048,6 +1585,7 @@ private class FakeCocktailRepository : CocktailRepository {
     private var nextIngredientId = 1L
     private var nextCocktailId = 1L
     private var nextShelfId = 2L
+    private var nextStyleId = 1L
 
     private val shelvesFlow = MutableStateFlow(
         listOf(BarShelf(id = 1L, name = DEFAULT_BAR_SHELF_NAME, isActive = true, onHandCount = 0))
@@ -1055,6 +1593,7 @@ private class FakeCocktailRepository : CocktailRepository {
     private val stockByShelfFlow = MutableStateFlow<Map<Long, Set<Long>>>(mapOf(1L to emptySet()))
     private val rawIngredientsFlow = MutableStateFlow<List<Ingredient>>(emptyList())
     private val rawCocktailsFlow = MutableStateFlow<List<Cocktail>>(emptyList())
+    private val customStylesFlow = MutableStateFlow<List<CustomStyle>>(emptyList())
 
     private fun activeShelfId(): Long =
         shelvesFlow.value.firstOrNull { it.isActive }?.id ?: shelvesFlow.value.first().id
@@ -1148,13 +1687,21 @@ private class FakeCocktailRepository : CocktailRepository {
         rawCocktailsFlow,
         rawIngredientsFlow,
         shelvesFlow,
-        stockByShelfFlow
-    ) { cocktails, ingredients, shelves, stock ->
+        stockByShelfFlow,
+        customStylesFlow
+    ) { cocktails, ingredients, shelves, stock, customStyles ->
         val activeId = shelves.firstOrNull { it.isActive }?.id ?: shelves.first().id
         val onHand = stock[activeId].orEmpty()
         val byId = ingredients.associate { it.id to it.copy(isOnHand = it.id in onHand) }
+        val customColorByName = customStyles.associate {
+            normalizeIngredientName(it.name) to it.defaultColor
+        }
         cocktails.map { c ->
+            val primaryColor = c.styles.firstOrNull()?.let {
+                customColorByName[normalizeIngredientName(it)]
+            }
             c.copy(
+                primaryStyleColor = primaryColor,
                 ingredients = c.ingredients.map { item ->
                     val resolved = byId[item.ingredient.id]
                         ?: item.ingredient.copy(isOnHand = item.ingredient.id in onHand)
@@ -1177,11 +1724,99 @@ private class FakeCocktailRepository : CocktailRepository {
         ingredients.map { it.copy(isOnHand = it.id in onHand) }
     }
 
+    override fun observeCustomStyles(): Flow<List<CustomStyle>> = customStylesFlow
+
+    override suspend fun createCustomStyle(
+        name: String,
+        defaultColor: DrinkColor
+    ): StyleOperationResult {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return StyleOperationResult.Invalid("Style name cannot be blank")
+        val normalized = normalizeIngredientName(cleaned)
+        val builtIn = CocktailCategory.entries.find { normalizeIngredientName(it.displayName) == normalized }
+        if (builtIn != null) return StyleOperationResult.DuplicateName(builtIn.displayName)
+        val existing = customStylesFlow.value.find { normalizeIngredientName(it.name) == normalized }
+        if (existing != null) return StyleOperationResult.DuplicateName(existing.name)
+        val created = CustomStyle(id = nextStyleId++, name = cleaned, defaultColor = defaultColor)
+        customStylesFlow.value = (customStylesFlow.value + created).sortedBy { it.name.lowercase() }
+        return StyleOperationResult.Success(created)
+    }
+
+    override suspend fun updateCustomStyle(
+        styleId: Long,
+        newName: String,
+        newDefaultColor: DrinkColor
+    ): StyleOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return StyleOperationResult.Invalid("Style name cannot be blank")
+        val normalized = normalizeIngredientName(cleaned)
+        val builtIn = CocktailCategory.entries.find { normalizeIngredientName(it.displayName) == normalized }
+        if (builtIn != null) return StyleOperationResult.DuplicateName(builtIn.displayName)
+        val collision = customStylesFlow.value.find {
+            it.id != styleId && normalizeIngredientName(it.name) == normalized
+        }
+        if (collision != null) return StyleOperationResult.DuplicateName(collision.name)
+        val current = customStylesFlow.value.find { it.id == styleId }
+            ?: return StyleOperationResult.Invalid("Style not found")
+        val updated = current.copy(name = cleaned, defaultColor = newDefaultColor)
+        customStylesFlow.value = customStylesFlow.value
+            .map { if (it.id == styleId) updated else it }
+            .sortedBy { it.name.lowercase() }
+        if (current.name != cleaned) {
+            val oldNormalized = normalizeIngredientName(current.name)
+            rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
+                if (cocktail.styles.any { normalizeIngredientName(it) == oldNormalized }) {
+                    val renamedStyles = cocktail.styles
+                        .map { style ->
+                            if (normalizeIngredientName(style) == oldNormalized) cleaned else style
+                        }
+                        .distinctBy { normalizeIngredientName(it) }
+                    cocktail.copy(
+                        styles = renamedStyles,
+                        category = resolvePrimaryBuiltInCategory(renamedStyles, fallback = cocktail.category)
+                    )
+                } else {
+                    cocktail
+                }
+            }
+        }
+        return StyleOperationResult.Success(updated)
+    }
+
+    override suspend fun deleteCustomStyle(styleId: Long) {
+        val current = customStylesFlow.value.find { it.id == styleId } ?: return
+        val targetNormalized = normalizeIngredientName(current.name)
+        customStylesFlow.value = customStylesFlow.value.filterNot { it.id == styleId }
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
+            if (cocktail.styles.any { normalizeIngredientName(it) == targetNormalized }) {
+                val remainingStyles = cocktail.styles.filterNot {
+                    normalizeIngredientName(it) == targetNormalized
+                }
+                cocktail.copy(
+                    styles = remainingStyles,
+                    category = resolvePrimaryBuiltInCategory(
+                        remainingStyles,
+                        fallback = CocktailCategory.CLASSIC
+                    )
+                )
+            } else {
+                cocktail
+            }
+        }
+    }
+
     override suspend fun getCocktail(cocktailId: Long): Cocktail? {
         val c = rawCocktailsFlow.value.find { it.id == cocktailId } ?: return null
         val onHand = activeOnHandIds()
         val byId = rawIngredientsFlow.value.associate { it.id to it.copy(isOnHand = it.id in onHand) }
+        val customColorByName = customStylesFlow.value.associate {
+            normalizeIngredientName(it.name) to it.defaultColor
+        }
+        val primaryColor = c.styles.firstOrNull()?.let {
+            customColorByName[normalizeIngredientName(it)]
+        }
         return c.copy(
+            primaryStyleColor = primaryColor,
             ingredients = c.ingredients.map { item ->
                 val resolved = byId[item.ingredient.id]
                     ?: item.ingredient.copy(isOnHand = item.ingredient.id in onHand)
@@ -1196,6 +1831,13 @@ private class FakeCocktailRepository : CocktailRepository {
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) {
         rawCocktailsFlow.value = rawCocktailsFlow.value.map {
             if (it.id == cocktailId) it.copy(isFavorite = isFavorite) else it
+        }
+    }
+
+    override suspend fun setFavorites(cocktailIds: Collection<Long>, isFavorite: Boolean) {
+        val idSet = cocktailIds.toSet()
+        rawCocktailsFlow.value = rawCocktailsFlow.value.map {
+            if (it.id in idSet) it.copy(isFavorite = isFavorite) else it
         }
     }
 
@@ -1262,14 +1904,14 @@ private class FakeCocktailRepository : CocktailRepository {
         }
         rawCocktailsFlow.value = rawCocktailsFlow.value.map { cocktail ->
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == oldNormalized) {
-                if (updatedCategory == IngredientCategory.SPIRITS) {
+                if (updatedCategory.isBaseSpiritOrLiqueur()) {
                     cleaned
                 } else {
                     cocktail.ingredients
                         .firstOrNull {
                             it.ingredient.id != ingredientId &&
-                                it.ingredient.category == IngredientCategory.SPIRITS
-                        }?.ingredient?.name ?: "Mixed"
+                                it.ingredient.category.isBaseSpiritOrLiqueur()
+                        }?.ingredient?.name ?: ""
                 }
             } else {
                 cocktail.baseSpirit
@@ -1288,8 +1930,8 @@ private class FakeCocktailRepository : CocktailRepository {
             val remainingIngredients = cocktail.ingredients.filterNot { it.ingredient.id == ingredientId }
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == oldNormalized) {
                 remainingIngredients
-                    .firstOrNull { it.ingredient.category == IngredientCategory.SPIRITS }
-                    ?.ingredient?.name ?: "Mixed"
+                    .firstOrNull { it.ingredient.category.isBaseSpiritOrLiqueur() }
+                    ?.ingredient?.name ?: ""
             } else {
                 cocktail.baseSpirit
             }
@@ -1343,12 +1985,12 @@ private class FakeCocktailRepository : CocktailRepository {
                 else -> cocktail.ingredients
             }
             val updatedBaseSpirit = if (normalizeIngredientName(cocktail.baseSpirit) == sourceNormalized) {
-                if (target.category == IngredientCategory.SPIRITS) {
+                if (target.category.isBaseSpiritOrLiqueur()) {
                     target.name
                 } else {
                     updatedItems
-                        .firstOrNull { it.ingredient.category == IngredientCategory.SPIRITS }
-                        ?.ingredient?.name ?: "Mixed"
+                        .firstOrNull { it.ingredient.category.isBaseSpiritOrLiqueur() }
+                        ?.ingredient?.name ?: ""
                 }
             } else {
                 cocktail.baseSpirit
@@ -1365,11 +2007,14 @@ private class FakeCocktailRepository : CocktailRepository {
             val ing = rawIngredientsFlow.value.first { it.id == ingId }
             CocktailIngredientItem(ing, ingDraft.amount, ingDraft.isOptional, idx)
         }
+        val resolvedStyles = draft.styles.map { it.trim() }.filter { it.isNotEmpty() }
+        val resolvedCategory = resolvePrimaryBuiltInCategory(resolvedStyles, fallback = draft.category)
         val cocktail = Cocktail(
             id = id,
             name = draft.name,
             description = draft.description,
-            category = draft.category,
+            category = resolvedCategory,
+            styles = resolvedStyles,
             baseSpirit = draft.baseSpirit,
             glassware = draft.glassware,
             iconColor = draft.iconColor,
@@ -1388,6 +2033,11 @@ private class FakeCocktailRepository : CocktailRepository {
 
     override suspend fun deleteCocktail(cocktailId: Long) {
         rawCocktailsFlow.value = rawCocktailsFlow.value.filterNot { it.id == cocktailId }
+    }
+
+    override suspend fun deleteCocktails(cocktailIds: Collection<Long>) {
+        val idSet = cocktailIds.toSet()
+        rawCocktailsFlow.value = rawCocktailsFlow.value.filterNot { it.id in idSet }
     }
 
     override suspend fun exportFullBackup(): CocktailBackupPayload {

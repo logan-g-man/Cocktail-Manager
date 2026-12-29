@@ -5,10 +5,12 @@ import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.resolvePrimaryBuiltInCategory
 
 enum class BackupPayloadType(val wireValue: String) {
     BACKUP("backup"),
@@ -39,10 +41,16 @@ data class RecipeIngredientExportItem(
     val isOptional: Boolean = false
 )
 
+data class CustomStyleExportItem(
+    val name: String,
+    val defaultColor: DrinkColor
+)
+
 data class RecipeExportItem(
     val name: String,
     val description: String,
     val category: CocktailCategory,
+    val styles: List<String> = listOf(category.displayName),
     val baseSpirit: String,
     val glassware: GlasswareType,
     val iconColor: DrinkColor? = null,
@@ -62,11 +70,18 @@ data class CocktailBackupPayload(
     val exportedAt: Long,
     val recipes: List<RecipeExportItem>,
     val barIngredients: List<BarIngredientExportItem> = emptyList(),
-    val barShelves: List<BarShelfExportItem> = emptyList()
+    val barShelves: List<BarShelfExportItem> = emptyList(),
+    val customStyles: List<CustomStyleExportItem> = emptyList()
 ) {
     val isSingleRecipeShare: Boolean
         get() = type == BackupPayloadType.RECIPE &&
             recipes.size == 1 &&
+            barIngredients.isEmpty() &&
+            barShelves.isEmpty()
+
+    val isMultiRecipeShare: Boolean
+        get() = type == BackupPayloadType.RECIPE &&
+            recipes.size > 1 &&
             barIngredients.isEmpty() &&
             barShelves.isEmpty()
 
@@ -100,6 +115,11 @@ data class ImportResult(
     val singleImportedCocktailId: Long? = null
 )
 
+fun CustomStyle.toExportItem(): CustomStyleExportItem = CustomStyleExportItem(
+    name = name,
+    defaultColor = defaultColor
+)
+
 fun Ingredient.toExportItem(): BarIngredientExportItem = BarIngredientExportItem(
     name = name,
     category = category,
@@ -119,10 +139,14 @@ fun Cocktail.toExportItem(
     } else {
         null
     }
+    val resolvedStyles = styles
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
     return RecipeExportItem(
         name = name,
         description = description,
         category = category,
+        styles = resolvedStyles,
         baseSpirit = baseSpirit,
         glassware = glassware,
         iconColor = iconColor,
@@ -153,26 +177,32 @@ fun RecipeExportItem.toDraft(
     isCustomOverride: Boolean = isCustom,
     imageUriOverride: String? = imageUri,
     imageAttributionOverride: String? = imageAttribution
-): CocktailDraft = CocktailDraft(
-    id = existingId,
-    name = (overrideName ?: name).trim(),
-    description = description.trim(),
-    category = category,
-    baseSpirit = baseSpirit.trim().ifEmpty { "Mixed" },
-    glassware = glassware,
-    iconColor = iconColor,
-    imageUri = imageUriOverride,
-    imageAttribution = imageAttributionOverride,
-    garnish = garnish.trim(),
-    instructions = instructions.map { it.trim() }.filter { it.isNotEmpty() },
-    ingredients = ingredients.map { item ->
-        CocktailIngredientDraft(
-            ingredientName = item.name.trim(),
-            ingredientCategory = item.category,
-            amount = item.amount.trim(),
-            isOptional = item.isOptional
-        )
-    },
-    isFavorite = isFavoriteOverride,
-    isCustom = isCustomOverride
-)
+): CocktailDraft {
+    val resolvedStyles = styles
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    return CocktailDraft(
+        id = existingId,
+        name = (overrideName ?: name).trim(),
+        description = description.trim(),
+        category = resolvePrimaryBuiltInCategory(resolvedStyles, fallback = category),
+        styles = resolvedStyles,
+        baseSpirit = baseSpirit.trim(),
+        glassware = glassware,
+        iconColor = iconColor,
+        imageUri = imageUriOverride,
+        imageAttribution = imageAttributionOverride,
+        garnish = garnish.trim(),
+        instructions = instructions.map { it.trim() }.filter { it.isNotEmpty() },
+        ingredients = ingredients.map { item ->
+            CocktailIngredientDraft(
+                ingredientName = item.name.trim(),
+                ingredientCategory = item.category,
+                amount = item.amount.trim(),
+                isOptional = item.isOptional
+            )
+        },
+        isFavorite = isFavoriteOverride,
+        isCustom = isCustomOverride
+    )
+}

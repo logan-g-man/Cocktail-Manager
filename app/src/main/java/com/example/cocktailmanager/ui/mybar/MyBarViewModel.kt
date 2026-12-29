@@ -112,7 +112,7 @@ class MyBarViewModel(
 
         val recipeIdsByIngredient = mutableMapOf<Long, MutableSet<Long>>()
         val spiritIdByNormalizedName = ingredients
-            .filter { it.category == IngredientCategory.SPIRITS }
+            .filter { it.category.isBaseSpiritOrLiqueur() }
             .associate { normalizeIngredientName(it.name) to it.id }
 
         cocktails.forEach { cocktail ->

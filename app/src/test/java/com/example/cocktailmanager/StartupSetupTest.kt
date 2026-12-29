@@ -8,6 +8,7 @@ import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.repository.StarterImportResult
 import com.example.cocktailmanager.data.repository.StartupMode
 import com.example.cocktailmanager.data.repository.StartupResolution
+import com.example.cocktailmanager.data.repository.StyleOperationResult
 import com.example.cocktailmanager.data.repository.decideStartupResolution
 import com.example.cocktailmanager.data.transfer.CocktailBackupPayload
 import com.example.cocktailmanager.data.transfer.ImportMode
@@ -16,6 +17,8 @@ import com.example.cocktailmanager.data.transfer.ImportResult
 import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailDraft
+import com.example.cocktailmanager.domain.model.CustomStyle
+import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
 import com.example.cocktailmanager.ui.onboarding.StartupOption
@@ -416,8 +419,18 @@ private class StartupStubRepository(
     override fun observeAllCocktails(): Flow<List<Cocktail>> = emptyFlow()
     override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> = emptyFlow()
     override fun observeAllIngredients(): Flow<List<Ingredient>> = emptyFlow()
+    override fun observeCustomStyles(): Flow<List<CustomStyle>> = emptyFlow()
+    override suspend fun createCustomStyle(name: String, defaultColor: DrinkColor): StyleOperationResult =
+        StyleOperationResult.Invalid("Not implemented")
+    override suspend fun updateCustomStyle(
+        styleId: Long,
+        newName: String,
+        newDefaultColor: DrinkColor
+    ): StyleOperationResult = StyleOperationResult.Invalid("Not implemented")
+    override suspend fun deleteCustomStyle(styleId: Long) = Unit
     override suspend fun getCocktail(cocktailId: Long): Cocktail? = null
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) = Unit
+    override suspend fun setFavorites(cocktailIds: Collection<Long>, isFavorite: Boolean) = Unit
     override suspend fun setIngredientOnHand(ingredientId: Long, isOnHand: Boolean) = Unit
     override suspend fun clearAllOnHandIngredients() = Unit
     override suspend fun addIngredient(name: String, category: IngredientCategory, isOnHand: Boolean): Long = 0L
@@ -428,6 +441,7 @@ private class StartupStubRepository(
         IngredientOperationResult.Invalid("Not implemented")
     override suspend fun saveCocktail(draft: CocktailDraft): Long = 0L
     override suspend fun deleteCocktail(cocktailId: Long) = Unit
+    override suspend fun deleteCocktails(cocktailIds: Collection<Long>) = Unit
     override suspend fun exportFullBackup(): CocktailBackupPayload = error("Not implemented")
     override suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview = error("Not implemented")
     override suspend fun importBackup(payload: CocktailBackupPayload, mode: ImportMode): ImportResult = error("Not implemented")

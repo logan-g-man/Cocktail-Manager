@@ -1,16 +1,21 @@
 package com.example.cocktailmanager.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -23,23 +28,38 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.cocktailmanager.domain.model.CocktailMatch
 import com.example.cocktailmanager.domain.model.CocktailMatchStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun MatchStatusBadge(
@@ -231,16 +251,35 @@ fun Modifier.clearFocusOnOutsideTap(
         }
     }
     .pointerInput(controller, focusManager) {
+        val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
             val down = awaitFirstDown(
                 requireUnconsumed = false,
                 pass = PointerEventPass.Initial
             )
-            if (controller.hasFocusedTarget) {
-                val tapInRoot = down.position + controller.containerOriginInRoot
-                if (!controller.containsPoint(tapInRoot)) {
-                    focusManager.clearFocus()
+            if (!controller.hasFocusedTarget) return@awaitEachGesture
+            val downInRoot = down.position + controller.containerOriginInRoot
+            if (controller.containsPoint(downInRoot)) return@awaitEachGesture
+
+            var dragged = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if ((change.position - down.position).getDistance() > touchSlop) {
+                    dragged = true
                 }
+                if (change.changedToUpIgnoreConsumed()) {
+                    // Only clear focus on an unconsumed tap outside any focus target so
+                    // scrolling and tapping interactive controls (like suggestion chips) work cleanly.
+                    if (!dragged && !change.isConsumed && controller.hasFocusedTarget) {
+                        val upInRoot = change.position + controller.containerOriginInRoot
+                        if (!controller.containsPoint(upInRoot)) {
+                            focusManager.clearFocus()
+                        }
+                    }
+                    break
+                }
+                if (!change.pressed) break
             }
         }
     }
@@ -261,5 +300,64 @@ fun Modifier.outsideTapFocusTarget(
         }
         .onFocusChanged { state ->
             controller.updateFocus(key, state.hasFocus)
+        }
+}
+
+/**
+ * Ensures the decorated input field scrolls into view above the soft keyboard when focused,
+ * while the IME animates open, and while its size/content grows (e.g. multiline fields).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.bringIntoViewOnFocus(
+    extraBottomMargin: Dp = 28.dp,
+    scrollKey: Any? = null
+): Modifier = composed {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    var isFocused by remember { mutableStateOf(false) }
+    var layoutSize by remember { mutableStateOf(IntSize.Zero) }
+
+    suspend fun requestVisible() {
+        val extraPx = with(density) { extraBottomMargin.toPx() }
+        val rect = if (layoutSize.width > 0 && layoutSize.height > 0) {
+            Rect(
+                left = 0f,
+                top = 0f,
+                right = layoutSize.width.toFloat(),
+                bottom = layoutSize.height.toFloat() + extraPx
+            )
+        } else {
+            null
+        }
+        bringIntoViewRequester.bringIntoView(rect)
+    }
+
+    LaunchedEffect(isFocused, imeBottomPx, scrollKey, layoutSize) {
+        if (isFocused) {
+            if (imeBottomPx > 0) {
+                withFrameNanos { }
+                requestVisible()
+            } else {
+                delay(80)
+                requestVisible()
+            }
+        }
+    }
+
+    this
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onSizeChanged { layoutSize = it }
+        .onFocusEvent { focusState ->
+            val nowFocused = focusState.isFocused
+            val gained = nowFocused && !isFocused
+            isFocused = nowFocused
+            if (gained) {
+                coroutineScope.launch {
+                    withFrameNanos { }
+                    requestVisible()
+                }
+            }
         }
 }

@@ -4,8 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,30 +13,32 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,24 +55,26 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
+import com.example.cocktailmanager.data.repository.StyleOperationResult
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailSearchEngine
 import com.example.cocktailmanager.domain.model.DrinkColor
@@ -82,11 +84,16 @@ import com.example.cocktailmanager.domain.model.IngredientCategory
 import com.example.cocktailmanager.ui.components.CocktailHeroPhoto
 import com.example.cocktailmanager.ui.components.GlasswareBadge
 import com.example.cocktailmanager.ui.components.OutsideTapFocusController
+import com.example.cocktailmanager.ui.components.bringIntoViewOnFocus
 import com.example.cocktailmanager.ui.components.categoryAccentColor
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
 import com.example.cocktailmanager.ui.components.drinkColorSwatch
 import com.example.cocktailmanager.ui.components.outsideTapFocusTarget
 import com.example.cocktailmanager.ui.components.rememberOutsideTapFocusController
+import com.example.cocktailmanager.ui.components.styleOptionAccentColor
+import com.example.cocktailmanager.ui.styles.GlasswareColorSwatch
+import com.example.cocktailmanager.ui.styles.ManageStylesBottomSheet
+import com.example.cocktailmanager.ui.styles.StyleEditorDialog
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -100,6 +107,9 @@ fun RecipeEditorScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val focusController = rememberOutsideTapFocusController()
+    val density = LocalDensity.current
+    var showCreateStyleDialog by remember { mutableStateOf(false) }
+    var showManageStylesSheet by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -113,7 +123,7 @@ fun RecipeEditorScreen(
         modifier = modifier
             .fillMaxSize()
             .clearFocusOnOutsideTap(focusController, focusManager),
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets.systemBars,
         topBar = {
             TopAppBar(
                 title = {
@@ -151,13 +161,18 @@ fun RecipeEditorScreen(
             return@Scaffold
         }
 
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+        val listBottomPadding =
+            (innerPadding.calculateBottomPadding() - imeBottomDp).coerceAtLeast(0.dp) + 32.dp
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .consumeWindowInsets(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding())
+                .imePadding(),
             contentPadding = PaddingValues(
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 32.dp,
+                top = 8.dp,
+                bottom = listBottomPadding,
                 start = 16.dp,
                 end = 16.dp
             ),
@@ -190,7 +205,7 @@ fun RecipeEditorScreen(
                                 GlasswareBadge(
                                     glassware = uiState.glassware,
                                     category = uiState.category,
-                                    iconColor = uiState.iconColor,
+                                    iconColor = uiState.resolvedAutoIconColor,
                                     size = 56.dp,
                                     cornerRadius = 14.dp
                                 )
@@ -281,8 +296,10 @@ fun RecipeEditorScreen(
                         isError = uiState.nameError != null,
                         supportingText = uiState.nameError?.let { err -> { Text(err) } },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .outsideTapFocusTarget(focusController),
                         shape = RoundedCornerShape(16.dp)
                     )
@@ -294,39 +311,93 @@ fun RecipeEditorScreen(
                         placeholder = { Text("Flavor profile, origin, or tasting notes") },
                         minLines = 2,
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus(scrollKey = uiState.description.length)
                             .outsideTapFocusTarget(focusController),
                         shape = RoundedCornerShape(16.dp)
                     )
 
                     BaseSpiritEditorField(
                         value = uiState.baseSpirit,
+                        selectedCreateCategory = uiState.baseSpiritCategory,
                         error = uiState.baseSpiritError,
-                        knownSpirits = uiState.knownSpirits,
+                        knownBaseOptions = uiState.knownBaseOptions,
                         knownIngredients = uiState.knownIngredients,
                         focusController = focusController,
                         onValueChange = viewModel::onBaseSpiritChange,
-                        onSelectSpirit = viewModel::onSelectBaseSpirit,
-                        onCreateSpirit = viewModel::createBaseSpirit
+                        onSelectBaseOption = viewModel::onSelectBaseSpirit,
+                        onCreateCategoryChange = viewModel::onBaseSpiritCategoryChange,
+                        onCreateBaseOption = viewModel::createBaseSpirit
                     )
 
-                    Text(
-                        text = "Style",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Styles (optional)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { showManageStylesSheet = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text("Manage")
+                            }
+                        }
+                        Text(
+                            text = "Tap any style to select or deselect; the first selected style sets the default icon color",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CocktailCategory.entries.forEach { category ->
+                        uiState.availableStyles.forEach { option ->
+                            val isSelected = uiState.selectedStyles.any {
+                                it.equals(option.name, ignoreCase = true)
+                            }
+                            val accentColor = styleOptionAccentColor(option)
                             FilterChip(
-                                selected = uiState.category == category,
-                                onClick = { viewModel.onCategoryChange(category) },
-                                label = { Text(category.displayName) }
+                                selected = isSelected,
+                                onClick = { viewModel.onToggleStyle(option.name) },
+                                label = { Text(option.name) },
+                                leadingIcon = {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor)
+                                        )
+                                    }
+                                }
                             )
                         }
+                        AssistChip(
+                            onClick = { showCreateStyleDialog = true },
+                            label = { Text("New Style") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
                     }
 
                     Text(
@@ -356,8 +427,11 @@ fun RecipeEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val autoSwatchColor = uiState.primaryStyleOption
+                            ?.let { styleOptionAccentColor(it) }
+                            ?: categoryAccentColor(CocktailCategory.CLASSIC)
                         GlasswareColorSwatch(
-                            color = categoryAccentColor(uiState.category),
+                            color = autoSwatchColor,
                             label = "Auto (Style color)",
                             selected = uiState.iconColor == null,
                             isAuto = true,
@@ -389,7 +463,7 @@ fun RecipeEditorScreen(
                             GlasswareBadge(
                                 glassware = uiState.glassware,
                                 category = uiState.category,
-                                iconColor = uiState.iconColor,
+                                iconColor = uiState.resolvedAutoIconColor,
                                 size = 60.dp,
                                 cornerRadius = 16.dp
                             )
@@ -405,7 +479,8 @@ fun RecipeEditorScreen(
                                         append(" • ")
                                         append(
                                             uiState.iconColor?.displayName
-                                                ?: "${uiState.category.displayName} (Auto)"
+                                                ?: uiState.primaryStyleName?.let { "$it (Auto)" }
+                                                ?: "Default (Auto)"
                                         )
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -529,8 +604,13 @@ fun RecipeEditorScreen(
                                 placeholder = { Text("Describe this preparation step...") },
                                 minLines = 2,
                                 maxLines = 4,
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bringIntoViewOnFocus(
+                                        extraBottomMargin = 36.dp,
+                                        scrollKey = stepRow.text.length
+                                    )
                                     .outsideTapFocusTarget(focusController),
                                 shape = RoundedCornerShape(16.dp)
                             )
@@ -552,6 +632,43 @@ fun RecipeEditorScreen(
                 }
             }
         }
+    }
+
+    if (showCreateStyleDialog) {
+        StyleEditorDialog(
+            initialStyle = null,
+            previewGlassware = uiState.glassware,
+            onDismiss = { showCreateStyleDialog = false },
+            onSubmit = { name, defaultColor, onError ->
+                viewModel.createCustomStyle(name, defaultColor) { result ->
+                    when (result) {
+                        is StyleOperationResult.Success -> showCreateStyleDialog = false
+                        is StyleOperationResult.DuplicateName -> {
+                            onError("\"${result.existingName}\" already exists.")
+                        }
+                        is StyleOperationResult.Invalid -> onError(result.message)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showManageStylesSheet) {
+        ManageStylesBottomSheet(
+            customStyles = uiState.customStyles,
+            usageCountsByNormalizedName = uiState.styleUsageCounts,
+            previewGlassware = uiState.glassware,
+            onCreateStyle = { name, defaultColor, onResult ->
+                viewModel.createCustomStyle(name, defaultColor, onResult)
+            },
+            onUpdateStyle = { style, newName, newDefaultColor, onResult ->
+                viewModel.updateCustomStyle(style, newName, newDefaultColor, onResult)
+            },
+            onDeleteStyle = { style ->
+                viewModel.deleteCustomStyle(style)
+            },
+            onDismiss = { showManageStylesSheet = false }
+        )
     }
 }
 
@@ -580,132 +697,103 @@ private fun EditorSectionCard(
 }
 
 @Composable
-private fun GlasswareColorSwatch(
-    color: Color,
-    label: String,
-    selected: Boolean,
-    isAuto: Boolean,
-    onClick: () -> Unit
-) {
-    val iconTint = if (color.luminance() > 0.5f) Color(0xFF1A110F) else Color(0xFFFFFFFF)
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(color)
-            .border(
-                width = if (selected) 2.5.dp else 1.dp,
-                color = borderColor,
-                shape = CircleShape
-            )
-            .semantics {
-                this.contentDescription = label
-                this.selected = selected
-            }
-            .clickable(role = Role.RadioButton, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(18.dp)
-            )
-        } else if (isAuto) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun BaseSpiritEditorField(
     value: String,
+    selectedCreateCategory: IngredientCategory,
     error: String?,
-    knownSpirits: List<Ingredient>,
+    knownBaseOptions: List<Ingredient>,
     knownIngredients: List<Ingredient>,
     focusController: OutsideTapFocusController,
     onValueChange: (String) -> Unit,
-    onSelectSpirit: (Ingredient) -> Unit,
-    onCreateSpirit: () -> Unit
+    onSelectBaseOption: (Ingredient) -> Unit,
+    onCreateCategoryChange: (IngredientCategory) -> Unit,
+    onCreateBaseOption: () -> Unit
 ) {
+    var isFieldFocused by remember { mutableStateOf(false) }
+    var dismissedQuery by remember { mutableStateOf<String?>(null) }
+
     val trimmedQuery = value.trim()
     val normalizedQuery = normalizeIngredientName(value)
-    val exactSpiritMatch = if (trimmedQuery.isNotEmpty()) {
-        knownSpirits.find { normalizeIngredientName(it.name) == normalizedQuery }
+    val exactBaseMatch = if (trimmedQuery.isNotEmpty()) {
+        knownBaseOptions.find { normalizeIngredientName(it.name) == normalizedQuery }
     } else {
         null
     }
-    val nonSpiritMatch = if (trimmedQuery.isNotEmpty() && exactSpiritMatch == null) {
+    val nonBaseMatch = if (trimmedQuery.isNotEmpty() && exactBaseMatch == null) {
         knownIngredients.find { normalizeIngredientName(it.name) == normalizedQuery }
     } else {
         null
     }
-    val spiritSuggestions = if (trimmedQuery.isNotEmpty() && exactSpiritMatch == null) {
-        knownSpirits
-            .mapNotNull { spirit ->
+    val baseSuggestions = if (trimmedQuery.isNotEmpty()) {
+        knownBaseOptions
+            .asSequence()
+            .filter { exactBaseMatch == null || it.id != exactBaseMatch.id }
+            .mapNotNull { candidate ->
                 val score = CocktailSearchEngine.evaluateIngredient(
-                    ingredient = spirit,
+                    ingredient = candidate,
                     rawQuery = trimmedQuery,
                     includeCategory = false
                 ) ?: return@mapNotNull null
-                spirit to score
+                candidate to score
             }
             .sortedWith(
                 compareBy<Pair<Ingredient, Int>> { it.second }
                     .thenBy { it.first.name.lowercase() }
             )
             .map { it.first }
-            .take(6)
+            .take(10)
+            .toList()
     } else {
         emptyList()
     }
+    val showSuggestions = baseSuggestions.isNotEmpty() &&
+        (exactBaseMatch == null || (isFieldFocused && dismissedQuery != normalizedQuery))
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = value,
-            onValueChange = onValueChange,
-            label = { Text("Base spirit") },
-            placeholder = { Text("e.g., Gin, Bourbon, Tequila") },
+            onValueChange = {
+                dismissedQuery = null
+                onValueChange(it)
+            },
+            label = { Text("Base spirit / liqueur (optional)") },
+            placeholder = { Text("e.g., Gin, Bourbon, Campari, Aperol") },
             isError = error != null,
             supportingText = when {
                 error != null -> {
                     { Text(error) }
                 }
-                nonSpiritMatch != null -> {
+                nonBaseMatch != null -> {
                     {
                         Text(
-                            "\"${nonSpiritMatch.name}\" is in ${nonSpiritMatch.category.displayName}, not Spirits."
+                            "\"${nonBaseMatch.name}\" is in ${nonBaseMatch.category.displayName}, not Spirits or Liqueurs & Aperitifs."
                         )
                     }
+                }
+                trimmedQuery.isEmpty() -> {
+                    { Text("Leave blank for no base spirit or liqueur.") }
                 }
                 else -> null
             },
             trailingIcon = when {
-                exactSpiritMatch != null -> {
+                exactBaseMatch != null -> {
                     {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Matched spirit",
+                                contentDescription = "Matched base spirit or liqueur",
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(18.dp)
                             )
-                            IconButton(onClick = { onValueChange("") }) {
+                            IconButton(
+                                onClick = {
+                                    dismissedQuery = null
+                                    onValueChange("")
+                                }
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Clear,
-                                    contentDescription = "Clear base spirit",
+                                    contentDescription = "Clear base spirit or liqueur",
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -714,10 +802,15 @@ private fun BaseSpiritEditorField(
                 }
                 value.isNotEmpty() -> {
                     {
-                        IconButton(onClick = { onValueChange("") }) {
+                        IconButton(
+                            onClick = {
+                                dismissedQuery = null
+                                onValueChange("")
+                            }
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Clear,
-                                contentDescription = "Clear base spirit",
+                                contentDescription = "Clear base spirit or liqueur",
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -726,73 +819,91 @@ private fun BaseSpiritEditorField(
                 else -> null
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
             modifier = Modifier
                 .fillMaxWidth()
+                .bringIntoViewOnFocus(extraBottomMargin = 56.dp)
+                .onFocusChanged { isFieldFocused = it.isFocused }
                 .outsideTapFocusTarget(focusController),
             shape = RoundedCornerShape(16.dp)
         )
 
-        if (trimmedQuery.isEmpty() || exactSpiritMatch != null) {
-            if (knownSpirits.isNotEmpty()) {
+        if (showSuggestions) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(baseSuggestions, key = { "base_sug_${it.id}" }) { suggestion ->
+                    SuggestionChip(
+                        onClick = {
+                            dismissedQuery = normalizeIngredientName(suggestion.name)
+                            onSelectBaseOption(suggestion)
+                        },
+                        label = { Text(suggestion.name) }
+                    )
+                }
+            }
+        } else if (trimmedQuery.isEmpty() || exactBaseMatch != null) {
+            if (knownBaseOptions.isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(knownSpirits, key = { it.id }) { spirit ->
-                        val isSelected = exactSpiritMatch?.id == spirit.id
+                    items(knownBaseOptions, key = { it.id }) { option ->
+                        val isSelected = exactBaseMatch?.id == option.id
                         FilterChip(
                             selected = isSelected,
                             onClick = {
-                                if (isSelected) onValueChange("") else onSelectSpirit(spirit)
+                                if (isSelected) {
+                                    dismissedQuery = null
+                                    onValueChange("")
+                                } else {
+                                    dismissedQuery = normalizeIngredientName(option.name)
+                                    onSelectBaseOption(option)
+                                }
                             },
-                            label = { Text(spirit.name) }
+                            label = { Text(option.name) }
                         )
                     }
                 }
             }
-        } else {
-            if (spiritSuggestions.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(spiritSuggestions, key = { it.id }) { suggestion ->
-                        SuggestionChip(
-                            onClick = { onSelectSpirit(suggestion) },
-                            label = { Text(suggestion.name) }
-                        )
-                    }
-                }
-            }
+        }
 
-            if (nonSpiritMatch == null) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+        if (trimmedQuery.isNotEmpty() && exactBaseMatch == null && nonBaseMatch == null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "New spirit",
+                                text = "New base spirit / liqueur",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Add \"$trimmedQuery\" to My Bar (Spirits)",
+                                text = "Add \"$trimmedQuery\" to My Bar (${selectedCreateCategory.displayName})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         FilledTonalButton(
-                            onClick = onCreateSpirit,
+                            onClick = {
+                                dismissedQuery = normalizedQuery
+                                onCreateBaseOption()
+                            },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Icon(
@@ -802,6 +913,19 @@ private fun BaseSpiritEditorField(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Create")
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            IngredientCategory.SPIRITS,
+                            IngredientCategory.LIQUEURS
+                        ).forEach { category ->
+                            FilterChip(
+                                selected = selectedCreateCategory == category,
+                                onClick = { onCreateCategoryChange(category) },
+                                label = { Text(category.displayName) }
+                            )
                         }
                     }
                 }
@@ -826,6 +950,9 @@ private fun IngredientEditorRow(
     onOptionalChange: (Boolean) -> Unit,
     onRemove: () -> Unit
 ) {
+    var isNameFocused by remember(row.rowId) { mutableStateOf(false) }
+    var dismissedQuery by remember(row.rowId) { mutableStateOf<String?>(null) }
+
     val trimmedQuery = row.name.trim()
     val normalizedQuery = normalizeIngredientName(row.name)
     val exactMatch = if (trimmedQuery.isNotEmpty()) {
@@ -833,8 +960,10 @@ private fun IngredientEditorRow(
     } else {
         null
     }
-    val suggestions = if (trimmedQuery.isNotEmpty() && exactMatch == null) {
+    val suggestions = if (trimmedQuery.isNotEmpty()) {
         knownIngredients
+            .asSequence()
+            .filter { exactMatch == null || it.id != exactMatch.id }
             .mapNotNull { ingredient ->
                 val score = CocktailSearchEngine.evaluateIngredient(
                     ingredient = ingredient,
@@ -848,10 +977,13 @@ private fun IngredientEditorRow(
                     .thenBy { it.first.name.lowercase() }
             )
             .map { it.first }
-            .take(6)
+            .take(10)
+            .toList()
     } else {
         emptyList()
     }
+    val showSuggestions = suggestions.isNotEmpty() &&
+        (exactMatch == null || (isNameFocused && dismissedQuery != normalizedQuery))
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -884,7 +1016,10 @@ private fun IngredientEditorRow(
         ) {
             OutlinedTextField(
                 value = row.name,
-                onValueChange = onNameChange,
+                onValueChange = {
+                    dismissedQuery = null
+                    onNameChange(it)
+                },
                 label = { Text("Ingredient") },
                 placeholder = { Text("e.g., Bourbon") },
                 isError = isUnmatchedError && exactMatch == null,
@@ -901,7 +1036,12 @@ private fun IngredientEditorRow(
                     }
                     row.name.isNotEmpty() -> {
                         {
-                            IconButton(onClick = { onNameChange("") }) {
+                            IconButton(
+                                onClick = {
+                                    dismissedQuery = null
+                                    onNameChange("")
+                                }
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Clear,
                                     contentDescription = "Clear ingredient",
@@ -913,8 +1053,11 @@ private fun IngredientEditorRow(
                     else -> null
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 modifier = Modifier
                     .weight(1.4f)
+                    .bringIntoViewOnFocus(extraBottomMargin = 56.dp)
+                    .onFocusChanged { isNameFocused = it.isFocused }
                     .outsideTapFocusTarget(focusController),
                 shape = RoundedCornerShape(14.dp)
             )
@@ -926,6 +1069,7 @@ private fun IngredientEditorRow(
                 singleLine = true,
                 modifier = Modifier
                     .weight(0.9f)
+                    .bringIntoViewOnFocus()
                     .outsideTapFocusTarget(focusController),
                 shape = RoundedCornerShape(14.dp)
             )
@@ -939,11 +1083,14 @@ private fun IngredientEditorRow(
             )
         }
 
-        if (suggestions.isNotEmpty()) {
+        if (showSuggestions) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(suggestions, key = { it.id }) { suggestion ->
                     SuggestionChip(
-                        onClick = { onSelectSuggestion(suggestion) },
+                        onClick = {
+                            dismissedQuery = normalizeIngredientName(suggestion.name)
+                            onSelectSuggestion(suggestion)
+                        },
                         label = { Text(suggestion.name) }
                     )
                 }
@@ -981,7 +1128,10 @@ private fun IngredientEditorRow(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         FilledTonalButton(
-                            onClick = onCreateIngredient,
+                            onClick = {
+                                dismissedQuery = normalizedQuery
+                                onCreateIngredient()
+                            },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Icon(

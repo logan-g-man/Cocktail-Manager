@@ -24,17 +24,23 @@ enum class IngredientCategory(val displayName: String) {
     LIQUEURS("Liqueurs & Aperitifs"),
     JUICES_MIXERS("Juices & Mixers"),
     SYRUPS("Syrups & Sweeteners"),
-    BITTERS_GARNISH("Bitters & Garnishes")
+    BITTERS_GARNISH("Bitters & Garnishes");
+
+    fun isBaseSpiritOrLiqueur(): Boolean =
+        this == SPIRITS || this == LIQUEURS
 }
 
 enum class DrinkColor(val displayName: String) {
     AMBER("Amber"),
     RUBY("Ruby"),
+    ROSE("Rose"),
+    PEACH("Sunset"),
     CITRUS("Citrus"),
     LIME("Lime"),
+    TEAL("Teal"),
     BLUE("Ocean Blue"),
+    INDIGO("Indigo"),
     BERRY("Berry"),
-    PEACH("Sunset"),
     CREAM("Cream"),
     ESPRESSO("Espresso")
 }

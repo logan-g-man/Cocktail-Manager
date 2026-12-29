@@ -25,11 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
@@ -86,6 +84,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,8 +93,12 @@ import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.domain.model.CocktailSearchEngine
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
 import com.example.cocktailmanager.ui.components.ActiveShelfPill
 import com.example.cocktailmanager.ui.components.EmptyStateCard
+import com.example.cocktailmanager.ui.components.bottomSheetVerticalScroll
+import com.example.cocktailmanager.ui.components.bringIntoViewOnFocus
 import com.example.cocktailmanager.ui.components.clearFocusOnOutsideTap
 import com.example.cocktailmanager.ui.components.outsideTapFocusTarget
 import com.example.cocktailmanager.ui.components.rememberOutsideTapFocusController
@@ -216,10 +219,15 @@ fun MyBarScreen(
             return@Scaffold
         }
 
-        val combinedBottomPadding = bottomBarPadding.calculateBottomPadding() + 28.dp
+        val density = LocalDensity.current
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+        val combinedBottomPadding =
+            (bottomBarPadding.calculateBottomPadding() - imeBottomDp).coerceAtLeast(0.dp) + 28.dp
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = imeBottomDp),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = combinedBottomPadding,
@@ -307,6 +315,7 @@ fun MyBarScreen(
                     onValueChange = viewModel::onSearchQueryChange,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                         .outsideTapFocusTarget(searchFocusController),
                     placeholder = { Text("Search") },
                     leadingIcon = {
@@ -326,7 +335,10 @@ fun MyBarScreen(
                         }
                     },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Search
+                    ),
                     keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                     shape = RoundedCornerShape(28.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -689,7 +701,7 @@ private fun ManageIngredientBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .bottomSheetVerticalScroll()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -719,6 +731,7 @@ private fun ManageIngredientBottomSheet(
                 },
                 label = { Text("Ingredient name") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 isError = errorMessage != null || duplicateMatch != null,
                 supportingText = when {
                     errorMessage != null -> {
@@ -746,7 +759,9 @@ private fun ManageIngredientBottomSheet(
                 } else {
                     null
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus(),
                 shape = RoundedCornerShape(16.dp)
             )
 
@@ -1065,14 +1080,18 @@ private fun MergeIngredientBottomSheet(
                     null
                 },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus(),
                 shape = RoundedCornerShape(16.dp)
             )
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 280.dp),
+                    .weight(1f, fill = false)
+                    .heightIn(min = 120.dp, max = 280.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (suggestedTargets.isNotEmpty()) {
@@ -1243,6 +1262,7 @@ private fun AddIngredientBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
+                .bottomSheetVerticalScroll()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -1258,7 +1278,10 @@ private fun AddIngredientBottomSheet(
                 label = { Text("Ingredient name") },
                 placeholder = { Text("e.g., Mezcal, Elderflower Liqueur") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus(),
                 shape = RoundedCornerShape(16.dp)
             )
 

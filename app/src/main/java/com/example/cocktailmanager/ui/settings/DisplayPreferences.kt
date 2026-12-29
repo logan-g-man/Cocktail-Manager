@@ -2,9 +2,15 @@ package com.example.cocktailmanager.ui.settings
 
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.example.cocktailmanager.ui.explore.ExploreScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+interface ExplorePreferencesStore {
+    fun loadDefaultScope(): ExploreScope
+    fun saveDefaultScope(scope: ExploreScope)
+}
 
 enum class CocktailImageDisplayMode(
     val prefValue: String,
@@ -43,7 +49,7 @@ enum class CocktailImageDisplayMode(
 
 class DisplayPreferences(
     private val preferences: SharedPreferences
-) {
+) : ExplorePreferencesStore {
     private val _imageDisplayMode = MutableStateFlow(
         CocktailImageDisplayMode.fromPrefValue(
             preferences.getString(KEY_IMAGE_DISPLAY_MODE, null)
@@ -57,7 +63,17 @@ class DisplayPreferences(
         _imageDisplayMode.value = mode
     }
 
+    override fun loadDefaultScope(): ExploreScope {
+        val raw = preferences.getString(KEY_DEFAULT_EXPLORE_SCOPE, null)
+        return ExploreScope.entries.firstOrNull { it.name == raw } ?: ExploreScope.ALL
+    }
+
+    override fun saveDefaultScope(scope: ExploreScope) {
+        preferences.edit { putString(KEY_DEFAULT_EXPLORE_SCOPE, scope.name) }
+    }
+
     companion object {
         private const val KEY_IMAGE_DISPLAY_MODE = "cocktail_image_display_mode"
+        private const val KEY_DEFAULT_EXPLORE_SCOPE = "default_explore_scope"
     }
 }

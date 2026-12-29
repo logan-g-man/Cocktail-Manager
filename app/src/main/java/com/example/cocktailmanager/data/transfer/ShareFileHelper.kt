@@ -43,6 +43,12 @@ object ShareFileHelper {
         return "$slug-recipe.json"
     }
 
+    fun recipesFileName(count: Int, nowMillis: Long = System.currentTimeMillis()): String {
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))
+        val safeCount = count.coerceAtLeast(1)
+        return "cocktail-recipes-$safeCount-$dateStamp.json"
+    }
+
     fun sanitizeShareFileName(fileName: String): String {
         val baseName = fileName
             .substringAfterLast('/')

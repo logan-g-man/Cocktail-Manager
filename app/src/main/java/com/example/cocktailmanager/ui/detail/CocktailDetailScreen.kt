@@ -243,7 +243,7 @@ fun CocktailDetailScreen(
                                 GlasswareBadge(
                                     glassware = cocktail.glassware,
                                     category = cocktail.category,
-                                    iconColor = cocktail.iconColor,
+                                    iconColor = cocktail.resolvedIconColor,
                                     size = 84.dp,
                                     cornerRadius = 22.dp
                                 )
@@ -282,8 +282,15 @@ fun CocktailDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DetailChip(label = "Spirit", value = cocktail.baseSpirit)
-                            DetailChip(label = "Style", value = cocktail.category.displayName)
+                            if (cocktail.baseSpirit.isNotBlank()) {
+                                DetailChip(label = "Base", value = cocktail.baseSpirit)
+                            }
+                            if (cocktail.styles.isNotEmpty()) {
+                                DetailChip(
+                                    label = if (cocktail.styles.size > 1) "Styles" else "Style",
+                                    value = cocktail.styles.joinToString(" • ")
+                                )
+                            }
                             DetailChip(label = "Glass", value = cocktail.glassware.displayName)
                             if (cocktail.garnish.isNotBlank()) {
                                 DetailChip(label = "Garnish", value = cocktail.garnish)

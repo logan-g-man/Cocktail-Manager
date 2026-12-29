@@ -23,11 +23,50 @@ data class CocktailIngredientItem(
     val sortOrder: Int = 0
 )
 
+data class CustomStyle(
+    val id: Long,
+    val name: String,
+    val defaultColor: DrinkColor
+)
+
+data class StyleOption(
+    val name: String,
+    val builtInCategory: CocktailCategory? = null,
+    val customColor: DrinkColor? = null
+) {
+    val isCustom: Boolean get() = builtInCategory == null
+}
+
+fun buildAvailableStyles(customStyles: List<CustomStyle>): List<StyleOption> =
+    CocktailCategory.entries.map {
+        StyleOption(name = it.displayName, builtInCategory = it, customColor = null)
+    } + customStyles
+        .sortedBy { it.name.lowercase() }
+        .map {
+            StyleOption(name = it.name, builtInCategory = null, customColor = it.defaultColor)
+        }
+
+fun findBuiltInCategoryByStyleName(styleName: String): CocktailCategory? {
+    val cleaned = styleName.trim()
+    return CocktailCategory.entries.find {
+        it.displayName.equals(cleaned, ignoreCase = true) ||
+            it.name.equals(cleaned, ignoreCase = true)
+    }
+}
+
+fun resolvePrimaryBuiltInCategory(
+    styles: List<String>,
+    fallback: CocktailCategory = CocktailCategory.CLASSIC
+): CocktailCategory =
+    styles.firstNotNullOfOrNull { findBuiltInCategoryByStyleName(it) } ?: fallback
+
 data class Cocktail(
     val id: Long,
     val name: String,
     val description: String,
     val category: CocktailCategory,
+    val styles: List<String> = listOf(category.displayName),
+    val primaryStyleColor: DrinkColor? = null,
     val baseSpirit: String,
     val glassware: GlasswareType,
     val iconColor: DrinkColor? = null,
@@ -38,7 +77,17 @@ data class Cocktail(
     val isFavorite: Boolean,
     val isCustom: Boolean,
     val ingredients: List<CocktailIngredientItem>
-)
+) {
+    /**
+     * Effective DrinkColor for glassware icons: explicit per-recipe color wins,
+     * otherwise falls back to the primary custom style's default color (or null for built-in category palette).
+     */
+    val resolvedIconColor: DrinkColor?
+        get() = iconColor ?: primaryStyleColor
+
+    val primaryStyleName: String?
+        get() = styles.firstOrNull()?.takeIf { it.isNotBlank() }
+}
 
 data class CocktailIngredientDraft(
     val ingredientName: String,
@@ -52,6 +101,7 @@ data class CocktailDraft(
     val name: String,
     val description: String,
     val category: CocktailCategory,
+    val styles: List<String> = listOf(category.displayName),
     val baseSpirit: String,
     val glassware: GlasswareType,
     val iconColor: DrinkColor? = null,

@@ -11,6 +11,7 @@ import com.example.cocktailmanager.data.local.entity.BarShelfEntity
 import com.example.cocktailmanager.data.local.entity.BarShelfIngredientCrossRef
 import com.example.cocktailmanager.data.local.entity.CocktailEntity
 import com.example.cocktailmanager.data.local.entity.CocktailIngredientCrossRef
+import com.example.cocktailmanager.data.local.entity.CustomStyleEntity
 import com.example.cocktailmanager.data.local.entity.IngredientEntity
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.local.entity.toDomain
@@ -25,9 +26,13 @@ import com.example.cocktailmanager.data.transfer.toExportItem
 import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailDraft
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
+import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.findBuiltInCategoryByStyleName
+import com.example.cocktailmanager.domain.model.resolvePrimaryBuiltInCategory
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -52,6 +57,12 @@ sealed interface ShelfOperationResult {
     data class Invalid(val message: String) : ShelfOperationResult
 }
 
+sealed interface StyleOperationResult {
+    data class Success(val style: CustomStyle) : StyleOperationResult
+    data class DuplicateName(val existingName: String) : StyleOperationResult
+    data class Invalid(val message: String) : StyleOperationResult
+}
+
 interface CocktailRepository {
     fun observeBarShelves(): Flow<List<BarShelf>>
     fun observeActiveShelf(): Flow<BarShelf?>
@@ -64,11 +75,21 @@ interface CocktailRepository {
     suspend fun renameShelf(shelfId: Long, newName: String): ShelfOperationResult
     suspend fun deleteShelf(shelfId: Long): ShelfOperationResult
 
+    fun observeCustomStyles(): Flow<List<CustomStyle>>
+    suspend fun createCustomStyle(name: String, defaultColor: DrinkColor): StyleOperationResult
+    suspend fun updateCustomStyle(
+        styleId: Long,
+        newName: String,
+        newDefaultColor: DrinkColor
+    ): StyleOperationResult
+    suspend fun deleteCustomStyle(styleId: Long)
+
     fun observeAllCocktails(): Flow<List<Cocktail>>
     fun observeCocktail(cocktailId: Long): Flow<Cocktail?>
     fun observeAllIngredients(): Flow<List<Ingredient>>
     suspend fun getCocktail(cocktailId: Long): Cocktail?
     suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean)
+    suspend fun setFavorites(cocktailIds: Collection<Long>, isFavorite: Boolean)
     suspend fun setIngredientOnHand(ingredientId: Long, isOnHand: Boolean)
     suspend fun clearAllOnHandIngredients()
     suspend fun addIngredient(
@@ -88,6 +109,7 @@ interface CocktailRepository {
     ): IngredientOperationResult
     suspend fun saveCocktail(draft: CocktailDraft): Long
     suspend fun deleteCocktail(cocktailId: Long)
+    suspend fun deleteCocktails(cocktailIds: Collection<Long>)
     suspend fun exportFullBackup(): CocktailBackupPayload
     suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview
     suspend fun importBackup(payload: CocktailBackupPayload, mode: ImportMode): ImportResult
@@ -165,6 +187,7 @@ class RoomCocktailRepository(
     private val cocktailDao = database.cocktailDao()
     private val ingredientDao = database.ingredientDao()
     private val barShelfDao = database.barShelfDao()
+    private val customStyleDao = database.customStyleDao()
     private val seedMutex = Mutex()
     private val starterLibraryImportedFlow = MutableStateFlow(
         StartupMode.fromPrefValue(preferences?.getString(KEY_STARTUP_MODE, null)) == StartupMode.PRELOADED
@@ -278,20 +301,129 @@ class RoomCocktailRepository(
         return result
     }
 
+    override fun observeCustomStyles(): Flow<List<CustomStyle>> =
+        customStyleDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun createCustomStyle(
+        name: String,
+        defaultColor: DrinkColor
+    ): StyleOperationResult {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) {
+            return StyleOperationResult.Invalid("Style name cannot be blank")
+        }
+        val builtInCollision = findBuiltInCategoryByStyleName(cleaned)
+        if (builtInCollision != null) {
+            return StyleOperationResult.DuplicateName(builtInCollision.displayName)
+        }
+        val normalized = normalizeIngredientName(cleaned)
+        return database.withTransaction {
+            val existing = customStyleDao.findByNormalizedName(normalized)
+            if (existing != null) {
+                return@withTransaction StyleOperationResult.DuplicateName(existing.name)
+            }
+            val entity = CustomStyleEntity(
+                name = cleaned,
+                normalizedName = normalized,
+                defaultColor = defaultColor
+            )
+            val id = customStyleDao.insert(entity)
+            StyleOperationResult.Success(entity.copy(id = id).toDomain())
+        }
+    }
+
+    override suspend fun updateCustomStyle(
+        styleId: Long,
+        newName: String,
+        newDefaultColor: DrinkColor
+    ): StyleOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) {
+            return StyleOperationResult.Invalid("Style name cannot be blank")
+        }
+        val builtInCollision = findBuiltInCategoryByStyleName(cleaned)
+        if (builtInCollision != null) {
+            return StyleOperationResult.DuplicateName(builtInCollision.displayName)
+        }
+        val normalized = normalizeIngredientName(cleaned)
+        return database.withTransaction {
+            val current = customStyleDao.findById(styleId)
+                ?: return@withTransaction StyleOperationResult.Invalid("Style not found")
+            val existing = customStyleDao.findByNormalizedName(normalized)
+            if (existing != null && existing.id != styleId) {
+                return@withTransaction StyleOperationResult.DuplicateName(existing.name)
+            }
+            val updated = current.copy(
+                name = cleaned,
+                normalizedName = normalized,
+                defaultColor = newDefaultColor
+            )
+            customStyleDao.update(updated)
+            if (current.name != cleaned) {
+                val oldNormalized = normalizeIngredientName(current.name)
+                cocktailDao.getAllCocktailEntities().forEach { cocktail ->
+                    if (cocktail.styles.any { normalizeIngredientName(it) == oldNormalized }) {
+                        val renamedStyles = cocktail.styles
+                            .map { style ->
+                                if (normalizeIngredientName(style) == oldNormalized) cleaned else style
+                            }
+                            .distinctBy { normalizeIngredientName(it) }
+                        cocktailDao.updateStylesAndCategory(
+                            cocktailId = cocktail.id,
+                            styles = renamedStyles,
+                            category = resolvePrimaryBuiltInCategory(
+                                renamedStyles,
+                                fallback = cocktail.category
+                            )
+                        )
+                    }
+                }
+            }
+            StyleOperationResult.Success(updated.toDomain())
+        }
+    }
+
+    override suspend fun deleteCustomStyle(styleId: Long) {
+        database.withTransaction {
+            val current = customStyleDao.findById(styleId) ?: return@withTransaction
+            val targetNormalized = normalizeIngredientName(current.name)
+            cocktailDao.getAllCocktailEntities().forEach { cocktail ->
+                if (cocktail.styles.any { normalizeIngredientName(it) == targetNormalized }) {
+                    val remainingStyles = cocktail.styles.filterNot {
+                        normalizeIngredientName(it) == targetNormalized
+                    }
+                    cocktailDao.updateStylesAndCategory(
+                        cocktailId = cocktail.id,
+                        styles = remainingStyles,
+                        category = resolvePrimaryBuiltInCategory(
+                            remainingStyles,
+                            fallback = com.example.cocktailmanager.domain.model.CocktailCategory.CLASSIC
+                        )
+                    )
+                }
+            }
+            customStyleDao.deleteById(styleId)
+        }
+    }
+
     override fun observeAllCocktails(): Flow<List<Cocktail>> = combine(
         cocktailDao.observeAllCocktails(),
-        barShelfDao.observeActiveShelfIngredientIds()
-    ) { cocktails, activeOnHandIds ->
+        barShelfDao.observeActiveShelfIngredientIds(),
+        customStyleDao.observeAll()
+    ) { cocktails, activeOnHandIds, customStyles ->
         val onHandSet = activeOnHandIds.toHashSet()
-        cocktails.map { it.toDomain(onHandSet) }
+        val styleColors = customStyles.associate { it.normalizedName to it.defaultColor }
+        cocktails.map { it.toDomain(onHandSet, styleColors) }
     }
 
     override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> = combine(
         cocktailDao.observeCocktailById(cocktailId),
-        barShelfDao.observeActiveShelfIngredientIds()
-    ) { cocktail, activeOnHandIds ->
+        barShelfDao.observeActiveShelfIngredientIds(),
+        customStyleDao.observeAll()
+    ) { cocktail, activeOnHandIds, customStyles ->
         val onHandSet = activeOnHandIds.toHashSet()
-        cocktail?.toDomain(onHandSet)
+        val styleColors = customStyles.associate { it.normalizedName to it.defaultColor }
+        cocktail?.toDomain(onHandSet, styleColors)
     }
 
     override fun observeAllIngredients(): Flow<List<Ingredient>> = combine(
@@ -305,11 +437,22 @@ class RoomCocktailRepository(
     override suspend fun getCocktail(cocktailId: Long): Cocktail? {
         val entity = cocktailDao.getCocktailById(cocktailId) ?: return null
         val onHandSet = barShelfDao.getActiveShelfIngredientIds().toHashSet()
-        return entity.toDomain(onHandSet)
+        val styleColors = customStyleDao.getAll().associate { it.normalizedName to it.defaultColor }
+        return entity.toDomain(onHandSet, styleColors)
     }
 
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) {
         cocktailDao.setFavorite(cocktailId, isFavorite)
+    }
+
+    override suspend fun setFavorites(cocktailIds: Collection<Long>, isFavorite: Boolean) {
+        val uniqueIds = cocktailIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        database.withTransaction {
+            uniqueIds.chunked(500).forEach { batch ->
+                cocktailDao.setFavorites(batch, isFavorite)
+            }
+        }
     }
 
     override suspend fun setIngredientOnHand(ingredientId: Long, isOnHand: Boolean) {
@@ -412,15 +555,15 @@ class RoomCocktailRepository(
             val allCocktails = cocktailDao.getAllCocktailsWithIngredients()
             allCocktails.forEach { details ->
                 if (normalizeIngredientName(details.cocktail.baseSpirit) == oldNormalized) {
-                    val updatedBaseSpirit = if (targetCategory == IngredientCategory.SPIRITS) {
+                    val updatedBaseSpirit = if (targetCategory.isBaseSpiritOrLiqueur()) {
                         cleaned
                     } else {
                         details.ingredientRefs
                             .sortedBy { it.crossRef.sortOrder }
                             .firstOrNull {
                                 it.ingredient.id != ingredientId &&
-                                    it.ingredient.category == IngredientCategory.SPIRITS
-                            }?.ingredient?.name ?: "Mixed"
+                                    it.ingredient.category.isBaseSpiritOrLiqueur()
+                            }?.ingredient?.name ?: ""
                     }
                     cocktailDao.updateBaseSpirit(details.cocktail.id, updatedBaseSpirit)
                 }
@@ -441,8 +584,8 @@ class RoomCocktailRepository(
                         .sortedBy { it.crossRef.sortOrder }
                         .firstOrNull {
                             it.ingredient.id != ingredientId &&
-                                it.ingredient.category == IngredientCategory.SPIRITS
-                        }?.ingredient?.name ?: "Mixed"
+                                it.ingredient.category.isBaseSpiritOrLiqueur()
+                        }?.ingredient?.name ?: ""
                     cocktailDao.updateBaseSpirit(details.cocktail.id, fallbackSpirit)
                 }
             }
@@ -505,15 +648,15 @@ class RoomCocktailRepository(
             val allCocktails = cocktailDao.getAllCocktailsWithIngredients()
             allCocktails.forEach { details ->
                 if (normalizeIngredientName(details.cocktail.baseSpirit) == sourceNormalized) {
-                    val updatedBaseSpirit = if (target.category == IngredientCategory.SPIRITS) {
+                    val updatedBaseSpirit = if (target.category.isBaseSpiritOrLiqueur()) {
                         target.name
                     } else {
                         details.ingredientRefs
                             .sortedBy { it.crossRef.sortOrder }
                             .firstOrNull {
                                 it.ingredient.id != source.id &&
-                                    it.ingredient.category == IngredientCategory.SPIRITS
-                            }?.ingredient?.name ?: "Mixed"
+                                    it.ingredient.category.isBaseSpiritOrLiqueur()
+                            }?.ingredient?.name ?: ""
                     }
                     cocktailDao.updateBaseSpirit(details.cocktail.id, updatedBaseSpirit)
                 }
@@ -546,18 +689,28 @@ class RoomCocktailRepository(
     }
 
     override suspend fun deleteCocktail(cocktailId: Long) {
-        var orphanedPhotoUri: String? = null
+        deleteCocktails(listOf(cocktailId))
+    }
+
+    override suspend fun deleteCocktails(cocktailIds: Collection<Long>) {
+        val uniqueIds = cocktailIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val orphanedPhotoUris = LinkedHashSet<String>()
         database.withTransaction {
-            val existingPhotoUri = cocktailDao.getCocktailEntityById(cocktailId)?.imageUri
-            cocktailDao.deleteCocktailById(cocktailId)
-            if (
-                existingPhotoUri != null &&
-                cocktailDao.countCocktailsWithImageUri(existingPhotoUri) == 0
-            ) {
-                orphanedPhotoUri = existingPhotoUri
+            val candidatePhotoUris = LinkedHashSet<String>()
+            uniqueIds.forEach { cocktailId ->
+                cocktailDao.getCocktailEntityById(cocktailId)?.imageUri?.let { uri ->
+                    candidatePhotoUris.add(uri)
+                }
+                cocktailDao.deleteCocktailById(cocktailId)
+            }
+            candidatePhotoUris.forEach { photoUri ->
+                if (cocktailDao.countCocktailsWithImageUri(photoUri) == 0) {
+                    orphanedPhotoUris.add(photoUri)
+                }
             }
         }
-        orphanedPhotoUri?.let { onDeleteLocalPhoto?.invoke(it) }
+        orphanedPhotoUris.forEach { onDeleteLocalPhoto?.invoke(it) }
     }
 
     override suspend fun exportFullBackup(): CocktailBackupPayload {
@@ -582,10 +735,19 @@ class RoomCocktailRepository(
                     onHandIngredients = onHandNames
                 )
             }
-            Triple(cocktails, ingredients, shelves)
+            val customStyles = customStyleDao.getAll().map { it.toDomain().toExportItem() }
+            listOf(cocktails, ingredients, shelves, customStyles)
         }
 
-        val (cocktails, ingredients, shelves) = snapshot
+        @Suppress("UNCHECKED_CAST")
+        val cocktails = snapshot[0] as List<Cocktail>
+        @Suppress("UNCHECKED_CAST")
+        val ingredients = snapshot[1] as List<Ingredient>
+        @Suppress("UNCHECKED_CAST")
+        val shelves = snapshot[2] as List<BarShelfExportItem>
+        @Suppress("UNCHECKED_CAST")
+        val customStyles = snapshot[3] as List<com.example.cocktailmanager.data.transfer.CustomStyleExportItem>
+
         val exportedRecipes = withContext(Dispatchers.IO) {
             cocktails.map {
                 it.toExportItem(
@@ -601,7 +763,8 @@ class RoomCocktailRepository(
             exportedAt = System.currentTimeMillis(),
             recipes = exportedRecipes,
             barIngredients = ingredients.map { it.toExportItem() },
-            barShelves = shelves
+            barShelves = shelves,
+            customStyles = customStyles
         )
     }
 
@@ -683,10 +846,29 @@ class RoomCocktailRepository(
                         cocktailDao.deleteAllCocktails()
                         barShelfDao.deleteAllShelves()
                         ingredientDao.deleteAllIngredients()
+                        customStyleDao.deleteAll()
                         if (preferences != null) {
                             oldShelfIds.forEach { ShoppingPreferences.clearShelf(preferences, it) }
                         }
                         photosToDeleteAfterCommit.addAll(previousPhotoUris)
+
+                        val seenStyles = mutableSetOf<String>()
+                        payload.customStyles.forEach { style ->
+                            val cleaned = style.name.trim()
+                            if (cleaned.isEmpty() || findBuiltInCategoryByStyleName(cleaned) != null) {
+                                return@forEach
+                            }
+                            val norm = normalizeIngredientName(cleaned)
+                            if (seenStyles.add(norm)) {
+                                customStyleDao.insert(
+                                    CustomStyleEntity(
+                                        name = cleaned,
+                                        normalizedName = norm,
+                                        defaultColor = style.defaultColor
+                                    )
+                                )
+                            }
+                        }
 
                         val ingredientIdByNormalized = mutableMapOf<String, Long>()
                         val legacyOnHandIds = mutableListOf<Long>()
@@ -1026,6 +1208,28 @@ class RoomCocktailRepository(
                         )
                         addedRecipes++
                         if (payload.recipes.size == 1) singleImportedId = savedId
+                    }
+                }
+            }
+
+            if (mode != ImportMode.REPLACE_ALL && payload.customStyles.isNotEmpty()) {
+                payload.customStyles.forEach { style ->
+                    val cleaned = style.name.trim()
+                    if (cleaned.isEmpty() || findBuiltInCategoryByStyleName(cleaned) != null) {
+                        return@forEach
+                    }
+                    val norm = normalizeIngredientName(cleaned)
+                    val existing = customStyleDao.findByNormalizedName(norm)
+                    if (existing == null) {
+                        customStyleDao.insert(
+                            CustomStyleEntity(
+                                name = cleaned,
+                                normalizedName = norm,
+                                defaultColor = style.defaultColor
+                            )
+                        )
+                    } else if (mode == ImportMode.MERGE_UPDATE) {
+                        customStyleDao.update(existing.copy(defaultColor = style.defaultColor))
                     }
                 }
             }
@@ -1415,12 +1619,18 @@ class RoomCocktailRepository(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
+        val cleanedStyles = draft.styles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { normalizeIngredientName(it) }
+
         val entity = CocktailEntity(
             id = draft.id ?: 0L,
             name = draft.name.trim(),
             description = draft.description.trim(),
-            category = draft.category,
-            baseSpirit = draft.baseSpirit.trim().ifEmpty { "Mixed" },
+            category = resolvePrimaryBuiltInCategory(cleanedStyles, fallback = draft.category),
+            styles = cleanedStyles,
+            baseSpirit = draft.baseSpirit.trim(),
             glassware = draft.glassware,
             iconColor = draft.iconColor,
             imageUri = draft.imageUri?.trim()?.takeIf { it.isNotEmpty() },

@@ -6,6 +6,8 @@ import androidx.core.content.edit
 interface ShoppingStateStore {
     fun loadSelectedCocktailIds(shelfId: Long): Set<Long>
     fun saveSelectedCocktailIds(shelfId: Long, ids: Set<Long>)
+    fun loadManualIngredientIds(shelfId: Long): Set<Long> = emptySet()
+    fun saveManualIngredientIds(shelfId: Long, ids: Set<Long>) {}
     fun loadCheckedIngredientIds(shelfId: Long): Set<Long>
     fun saveCheckedIngredientIds(shelfId: Long, ids: Set<Long>)
     fun clearShelf(shelfId: Long)
@@ -25,6 +27,19 @@ class ShoppingPreferences(
         preferences.edit {
             putBoolean(KEY_LEGACY_MIGRATED, true)
             putStringSet(selectedKey(shelfId), ids.map { it.toString() }.toSet())
+        }
+    }
+
+    override fun loadManualIngredientIds(shelfId: Long): Set<Long> {
+        migrateLegacyIfNeeded(shelfId)
+        val raw = preferences.getStringSet(manualKey(shelfId), emptySet()).orEmpty()
+        return raw.mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    override fun saveManualIngredientIds(shelfId: Long, ids: Set<Long>) {
+        preferences.edit {
+            putBoolean(KEY_LEGACY_MIGRATED, true)
+            putStringSet(manualKey(shelfId), ids.map { it.toString() }.toSet())
         }
     }
 
@@ -74,11 +89,13 @@ class ShoppingPreferences(
         private const val KEY_LEGACY_MIGRATED = "shopping_prefs_migrated_to_shelves"
 
         private fun selectedKey(shelfId: Long) = "shopping_selected_cocktail_ids_shelf_$shelfId"
+        private fun manualKey(shelfId: Long) = "shopping_manual_ingredient_ids_shelf_$shelfId"
         private fun checkedKey(shelfId: Long) = "shopping_checked_ingredient_ids_shelf_$shelfId"
 
         fun clearShelf(preferences: SharedPreferences, shelfId: Long) {
             preferences.edit {
                 remove(selectedKey(shelfId))
+                remove(manualKey(shelfId))
                 remove(checkedKey(shelfId))
             }
         }

@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.example.cocktailmanager.data.local.entity.CocktailEntity
 import com.example.cocktailmanager.data.local.entity.CocktailIngredientCrossRef
 import com.example.cocktailmanager.data.local.entity.CocktailWithIngredientDetails
+import com.example.cocktailmanager.domain.model.CocktailCategory
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -54,11 +55,21 @@ interface CocktailDao {
     @Query("UPDATE cocktails SET baseSpirit = :baseSpirit WHERE id = :cocktailId")
     suspend fun updateBaseSpirit(cocktailId: Long, baseSpirit: String)
 
+    @Query("UPDATE cocktails SET styles = :styles, category = :category WHERE id = :cocktailId")
+    suspend fun updateStylesAndCategory(
+        cocktailId: Long,
+        styles: List<String>,
+        category: CocktailCategory
+    )
+
     @Query("UPDATE cocktails SET imageUri = :imageUri, imageAttribution = :imageAttribution WHERE id = :cocktailId")
     suspend fun updateCocktailImage(cocktailId: Long, imageUri: String?, imageAttribution: String?)
 
     @Query("UPDATE cocktails SET isFavorite = :isFavorite WHERE id = :cocktailId")
     suspend fun setFavorite(cocktailId: Long, isFavorite: Boolean)
+
+    @Query("UPDATE cocktails SET isFavorite = :isFavorite WHERE id IN (:cocktailIds)")
+    suspend fun setFavorites(cocktailIds: List<Long>, isFavorite: Boolean)
 
     @Query("DELETE FROM cocktails WHERE id = :cocktailId")
     suspend fun deleteCocktailById(cocktailId: Long)

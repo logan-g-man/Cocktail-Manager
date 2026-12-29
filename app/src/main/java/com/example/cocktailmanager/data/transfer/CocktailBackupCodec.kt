@@ -19,10 +19,13 @@ object CocktailBackupCodec {
     private const val KEY_RECIPES = "recipes"
     private const val KEY_BAR_INGREDIENTS = "barIngredients"
     private const val KEY_BAR_SHELVES = "barShelves"
+    private const val KEY_CUSTOM_STYLES = "customStyles"
 
     private const val KEY_NAME = "name"
     private const val KEY_DESCRIPTION = "description"
     private const val KEY_CATEGORY = "category"
+    private const val KEY_STYLES = "styles"
+    private const val KEY_DEFAULT_COLOR = "defaultColor"
     private const val KEY_BASE_SPIRIT = "baseSpirit"
     private const val KEY_GLASSWARE = "glassware"
     private const val KEY_ICON_COLOR = "iconColor"
@@ -41,6 +44,8 @@ object CocktailBackupCodec {
     private const val MAX_RECIPES = 2_000
     private const val MAX_BAR_INGREDIENTS = 5_000
     private const val MAX_BAR_SHELVES = 200
+    private const val MAX_CUSTOM_STYLES = 200
+    private const val MAX_STYLES_PER_RECIPE = 30
     private const val MAX_INGREDIENTS_PER_RECIPE = 100
     private const val MAX_INSTRUCTIONS_PER_RECIPE = 100
     private const val MAX_SHORT_TEXT_LENGTH = 500
@@ -51,6 +56,7 @@ object CocktailBackupCodec {
         cocktails: List<Cocktail>,
         ingredients: List<Ingredient>,
         barShelves: List<BarShelfExportItem> = emptyList(),
+        customStyles: List<CustomStyleExportItem> = emptyList(),
         exportedAt: Long = System.currentTimeMillis(),
         encodeLocalPhoto: ((String) -> String?)? = null
     ): String {
@@ -65,7 +71,8 @@ object CocktailBackupCodec {
                 )
             },
             barIngredients = ingredients.map { it.toExportItem() },
-            barShelves = barShelves
+            barShelves = barShelves,
+            customStyles = customStyles
         )
         return encodePayload(payload)
     }
@@ -74,17 +81,27 @@ object CocktailBackupCodec {
         cocktail: Cocktail,
         exportedAt: Long = System.currentTimeMillis(),
         encodeLocalPhoto: ((String) -> String?)? = null
+    ): String = encodeRecipes(
+        cocktails = listOf(cocktail),
+        exportedAt = exportedAt,
+        encodeLocalPhoto = encodeLocalPhoto
+    )
+
+    fun encodeRecipes(
+        cocktails: List<Cocktail>,
+        exportedAt: Long = System.currentTimeMillis(),
+        encodeLocalPhoto: ((String) -> String?)? = null
     ): String {
         val payload = CocktailBackupPayload(
             schemaVersion = CocktailBackupPayload.CURRENT_SCHEMA_VERSION,
             type = BackupPayloadType.RECIPE,
             exportedAt = exportedAt,
-            recipes = listOf(
-                cocktail.toExportItem(
+            recipes = cocktails.map {
+                it.toExportItem(
                     includeFavorite = false,
                     encodeLocalPhoto = encodeLocalPhoto
                 )
-            ),
+            },
             barIngredients = emptyList(),
             barShelves = emptyList()
         )
@@ -131,6 +148,19 @@ object CocktailBackupCodec {
                     )
                 }
                 put(KEY_BAR_SHELVES, shelvesArray)
+            }
+
+            if (payload.customStyles.isNotEmpty()) {
+                val stylesArray = JSONArray()
+                payload.customStyles.forEach { style ->
+                    stylesArray.put(
+                        JSONObject().apply {
+                            put(KEY_NAME, style.name)
+                            put(KEY_DEFAULT_COLOR, style.defaultColor.name)
+                        }
+                    )
+                }
+                put(KEY_CUSTOM_STYLES, stylesArray)
             }
         }
         return root.toString(2)
@@ -256,6 +286,24 @@ object CocktailBackupCodec {
                 }
             }
 
+            val customStylesArray = root.optJSONArray(KEY_CUSTOM_STYLES)
+            val customStyles = buildList {
+                if (customStylesArray != null) {
+                    val limit = minOf(customStylesArray.length(), MAX_CUSTOM_STYLES)
+                    for (i in 0 until limit) {
+                        val obj = customStylesArray.optJSONObject(i) ?: continue
+                        val name = sanitizeText(obj.optString(KEY_NAME, ""), MAX_SHORT_TEXT_LENGTH)
+                        if (name.isEmpty()) continue
+                        val color = parseEnum(
+                            raw = obj.optString(KEY_DEFAULT_COLOR, ""),
+                            values = DrinkColor.entries,
+                            default = DrinkColor.AMBER
+                        )
+                        add(CustomStyleExportItem(name = name, defaultColor = color))
+                    }
+                }
+            }
+
             if (recipes.isEmpty() && barIngredients.isEmpty() && barShelves.isEmpty()) {
                 return Result.failure(
                     IllegalArgumentException("No recipes or bar ingredients were found in this file.")
@@ -269,7 +317,8 @@ object CocktailBackupCodec {
                     exportedAt = exportedAt,
                     recipes = recipes,
                     barIngredients = barIngredients,
-                    barShelves = barShelves
+                    barShelves = barShelves,
+                    customStyles = customStyles
                 )
             )
         } catch (_: JSONException) {
@@ -287,6 +336,12 @@ object CocktailBackupCodec {
         put(KEY_NAME, recipe.name)
         put(KEY_DESCRIPTION, recipe.description)
         put(KEY_CATEGORY, recipe.category.name)
+        val stylesArray = JSONArray()
+        recipe.styles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { stylesArray.put(it) }
+        put(KEY_STYLES, stylesArray)
         put(KEY_BASE_SPIRIT, recipe.baseSpirit)
         put(KEY_GLASSWARE, recipe.glassware.name)
         if (recipe.iconColor != null) {
@@ -330,6 +385,19 @@ object CocktailBackupCodec {
             values = CocktailCategory.entries,
             default = CocktailCategory.CLASSIC
         )
+        val stylesArray = obj.optJSONArray(KEY_STYLES)
+        val styles = if (stylesArray != null) {
+            buildList {
+                val limit = minOf(stylesArray.length(), MAX_STYLES_PER_RECIPE)
+                for (i in 0 until limit) {
+                    val styleName = sanitizeText(stylesArray.optString(i, ""), MAX_SHORT_TEXT_LENGTH)
+                    if (styleName.isNotEmpty()) add(styleName)
+                }
+            }
+        } else {
+            listOf(category.displayName)
+        }
+
         val glassware = parseEnum(
             raw = obj.optString(KEY_GLASSWARE, ""),
             values = GlasswareType.entries,
@@ -392,8 +460,8 @@ object CocktailBackupCodec {
             name = name,
             description = sanitizeText(obj.optString(KEY_DESCRIPTION, ""), MAX_LONG_TEXT_LENGTH),
             category = category,
-            baseSpirit = sanitizeText(obj.optString(KEY_BASE_SPIRIT, ""), MAX_SHORT_TEXT_LENGTH)
-                .ifEmpty { "Mixed" },
+            styles = styles,
+            baseSpirit = sanitizeText(obj.optString(KEY_BASE_SPIRIT, ""), MAX_SHORT_TEXT_LENGTH),
             glassware = glassware,
             iconColor = iconColor,
             imageUri = null,

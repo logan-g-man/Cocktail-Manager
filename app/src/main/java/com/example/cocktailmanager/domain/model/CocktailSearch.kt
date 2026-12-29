@@ -53,8 +53,14 @@ object CocktailSearchEngine {
         val normalizedSpirit = normalize(cocktail.baseSpirit)
         val spiritTokens = tokenize(normalizedSpirit)
 
-        val normalizedCategory = normalize(cocktail.category.displayName)
-        val categoryTokens = tokenize(normalizedCategory)
+        val styleEntries = cocktail.styles
+            .ifEmpty { listOf(cocktail.category.displayName) }
+            .map { style ->
+                val norm = normalize(style)
+                norm to tokenize(norm)
+            }
+        val normalizedCategory = styleEntries.joinToString(" ") { it.first }
+        val categoryTokens = styleEntries.flatMap { it.second }
 
         val indexedIngredients = cocktail.ingredients.map { item ->
             val norm = normalize(item.ingredient.name)
@@ -141,22 +147,27 @@ object CocktailSearchEngine {
             )
         }
 
-        // 4. Whole-query match on style / category
-        scoreWholeField(
-            normalizedField = normalizedCategory,
-            fieldTokens = categoryTokens,
-            normalizedQuery = normalizedQuery,
-            queryTokens = queryTokens,
-            exactScore = 78,
-            startsWithBoundaryScore = 80,
-            exactWordsScore = 82,
-            startsWithScore = 85,
-            wordPrefixesScore = 88,
-            substringScore = Int.MAX_VALUE,
-            minSubstringLength = Int.MAX_VALUE
-        )?.let { categoryScore ->
-            return CocktailSearchEvaluation(score = categoryScore)
-        }
+        // 4. Whole-query match on any style / category
+        styleEntries
+            .mapNotNull { (normStyle, tokens) ->
+                scoreWholeField(
+                    normalizedField = normStyle,
+                    fieldTokens = tokens,
+                    normalizedQuery = normalizedQuery,
+                    queryTokens = queryTokens,
+                    exactScore = 78,
+                    startsWithBoundaryScore = 80,
+                    exactWordsScore = 82,
+                    startsWithScore = 85,
+                    wordPrefixesScore = 88,
+                    substringScore = Int.MAX_VALUE,
+                    minSubstringLength = Int.MAX_VALUE
+                )
+            }
+            .minOrNull()
+            ?.let { categoryScore ->
+                return CocktailSearchEvaluation(score = categoryScore)
+            }
 
         // 5. Cross-field multi-token AND match (e.g., "gin sour", "rum lime", "gin campari")
         if (queryTokens.size > 1) {

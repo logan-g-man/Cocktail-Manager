@@ -1,5 +1,8 @@
 package com.example.cocktailmanager.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
@@ -25,11 +30,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.cocktailmanager.domain.model.CocktailMatch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun CocktailCard(
     match: CocktailMatch,
@@ -39,19 +47,21 @@ fun CocktailCard(
     modifier: Modifier = Modifier,
     showMissingList: Boolean = false,
     showPhoto: Boolean = true,
-    matchedIngredients: List<String> = emptyList()
+    matchedIngredients: List<String> = emptyList(),
+    onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val cocktail = match.cocktail
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(22.dp)
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
 
-    ElevatedCard(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp)
-    ) {
+    val cardContent: @Composable () -> Unit = {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 verticalAlignment = Alignment.Top,
@@ -61,7 +71,7 @@ fun CocktailCard(
                     imageUri = cocktail.imageUri,
                     glassware = cocktail.glassware,
                     category = cocktail.category,
-                    iconColor = cocktail.iconColor,
+                    iconColor = cocktail.resolvedIconColor,
                     showPhoto = showPhoto,
                     contentDescription = cocktail.name,
                     size = 64.dp,
@@ -81,28 +91,47 @@ fun CocktailCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = onToggleFavorite,
-                            modifier = Modifier.size(36.dp)
-                        ) {
+                        if (isSelectionMode) {
                             Icon(
-                                imageVector = if (cocktail.isFavorite) {
-                                    Icons.Filled.Favorite
+                                imageVector = if (isSelected) {
+                                    Icons.Rounded.CheckCircle
                                 } else {
-                                    Icons.Outlined.FavoriteBorder
+                                    Icons.Rounded.RadioButtonUnchecked
                                 },
-                                contentDescription = if (cocktail.isFavorite) {
-                                    "Remove from favorites"
-                                } else {
-                                    "Add to favorites"
-                                },
-                                tint = if (cocktail.isFavorite) {
+                                contentDescription = if (isSelected) "Selected" else "Not selected",
+                                tint = if (isSelected) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    MaterialTheme.colorScheme.outline
                                 },
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .size(22.dp)
                             )
+                        } else {
+                            IconButton(
+                                onClick = onToggleFavorite,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (cocktail.isFavorite) {
+                                        Icons.Filled.Favorite
+                                    } else {
+                                        Icons.Outlined.FavoriteBorder
+                                    },
+                                    contentDescription = if (cocktail.isFavorite) {
+                                        "Remove from favorites"
+                                    } else {
+                                        "Add to favorites"
+                                    },
+                                    tint = if (cocktail.isFavorite) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -127,8 +156,12 @@ fun CocktailCard(
                 if (showMatchStatus) {
                     MatchStatusBadge(match = match)
                 }
-                MetadataPill(text = cocktail.baseSpirit)
-                MetadataPill(text = cocktail.category.displayName)
+                if (cocktail.baseSpirit.isNotBlank()) {
+                    MetadataPill(text = cocktail.baseSpirit)
+                }
+                cocktail.styles.forEach { styleName ->
+                    MetadataPill(text = styleName)
+                }
                 if (cocktail.isCustom) {
                     MetadataPill(
                         text = "Custom",
@@ -164,6 +197,38 @@ fun CocktailCard(
                 )
             }
         }
+    }
+
+    if (onLongClick != null) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    }
+                ),
+            shape = shape,
+            color = containerColor,
+            border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+            tonalElevation = if (isSelected) 2.dp else 1.dp,
+            shadowElevation = 1.dp,
+            content = cardContent
+        )
+    } else {
+        ElevatedCard(
+            onClick = onClick,
+            modifier = modifier.fillMaxWidth(),
+            shape = shape,
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = containerColor
+            ),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
+            content = { cardContent() }
+        )
     }
 }
 

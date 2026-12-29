@@ -65,11 +65,15 @@ import com.example.cocktailmanager.ui.explore.ExploreViewModel
 import com.example.cocktailmanager.ui.mybar.MyBarScreen
 import com.example.cocktailmanager.ui.mybar.MyBarViewModel
 import com.example.cocktailmanager.ui.settings.CocktailImageDisplayMode
-import com.example.cocktailmanager.ui.settings.DisplaySettingsBottomSheet
+import com.example.cocktailmanager.ui.settings.ExplorePreferencesStore
+import com.example.cocktailmanager.ui.settings.SettingsScreen
+import com.example.cocktailmanager.ui.settings.TipsScreen
 import com.example.cocktailmanager.ui.shelves.BarShelvesViewModel
 import com.example.cocktailmanager.ui.shopping.ShoppingPreferences
 import com.example.cocktailmanager.ui.shopping.ShoppingScreen
 import com.example.cocktailmanager.ui.shopping.ShoppingViewModel
+import com.example.cocktailmanager.ui.styles.ManageStylesBottomSheet
+import com.example.cocktailmanager.ui.styles.ManageStylesViewModel
 import com.example.cocktailmanager.ui.transfer.BackupAndImportBottomSheet
 import com.example.cocktailmanager.ui.transfer.BackupTransferViewModel
 import com.example.cocktailmanager.ui.transfer.ImportPreviewDialog
@@ -113,6 +117,8 @@ private enum class TopLevelTab(
 private object Routes {
     const val DETAIL = "detail/{cocktailId}"
     const val EDITOR = "editor?cocktailId={cocktailId}"
+    const val SETTINGS = "settings"
+    const val TIPS = "tips"
 
     fun detail(cocktailId: Long) = "detail/$cocktailId"
     fun editor(cocktailId: Long? = null) =
@@ -127,6 +133,7 @@ fun CocktailApp(
     modifier: Modifier = Modifier,
     imageDisplayMode: CocktailImageDisplayMode = CocktailImageDisplayMode.DEFAULT,
     onSelectImageDisplayMode: (CocktailImageDisplayMode) -> Unit = {},
+    explorePreferences: ExplorePreferencesStore? = null,
     shoppingPreferences: ShoppingPreferences? = null,
     incomingImportUri: Uri? = null,
     onConsumeIncomingImportUri: () -> Unit = {}
@@ -152,8 +159,15 @@ fun CocktailApp(
     )
     val shelvesState by shelvesViewModel.uiState.collectAsStateWithLifecycle()
 
+    val stylesViewModel: ManageStylesViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { ManageStylesViewModel(repository) }
+        }
+    )
+    val stylesState by stylesViewModel.uiState.collectAsStateWithLifecycle()
+
     var showBackupSheet by rememberSaveable { mutableStateOf(false) }
-    var showDisplaySettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showManageStylesSheet by rememberSaveable { mutableStateOf(false) }
     var showStarterImportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingSaveBackupJson by remember { mutableStateOf<String?>(null) }
 
@@ -162,6 +176,7 @@ fun CocktailApp(
     var duplicateSourceShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
     var renamingShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deletingShelfId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var isExploreSelectionMode by rememberSaveable { mutableStateOf(false) }
 
     val shelvesById = remember(shelvesState.shelves) {
         shelvesState.shelves.associateBy { it.id }
@@ -240,10 +255,22 @@ fun CocktailApp(
         }
     }
 
+    LaunchedEffect(stylesState.statusMessage) {
+        val message = stylesState.statusMessage ?: return@LaunchedEffect
+        stylesViewModel.dismissStatusMessage()
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
     val topLevelRoutes = TopLevelTab.entries.map { it.route }.toSet()
     val currentRoute = currentDestination?.route
     val showBottomBar = currentRoute in topLevelRoutes
-    val showCreateFab = currentRoute == TopLevelTab.EXPLORE.route ||
+    val showCreateFab = (currentRoute == TopLevelTab.EXPLORE.route && !isExploreSelectionMode) ||
         currentRoute == TopLevelTab.CAN_MAKE.route
 
     fun navigateToTab(tab: TopLevelTab) {
@@ -303,7 +330,7 @@ fun CocktailApp(
             composable(TopLevelTab.EXPLORE.route) {
                 val vm: ExploreViewModel = viewModel(
                     factory = viewModelFactory {
-                        initializer { ExploreViewModel(repository) }
+                        initializer { ExploreViewModel(repository, explorePreferences) }
                     }
                 )
                 ExploreScreen(
@@ -311,10 +338,12 @@ fun CocktailApp(
                     bottomBarPadding = PaddingValues(bottom = outerPadding.calculateBottomPadding()),
                     onOpenBackupClick = { showBackupSheet = true },
                     showPhotosInLists = imageDisplayMode.showPhotosInLists,
-                    onOpenDisplaySettingsClick = { showDisplaySettingsSheet = true },
+                    onOpenDisplaySettingsClick = { navController.navigate(Routes.SETTINGS) },
                     onCocktailClick = { id -> navController.navigate(Routes.detail(id)) },
                     onCreateRecipeClick = { navController.navigate(Routes.editor()) },
-                    onOpenShelfSwitcher = { showShelfSwitcher = true }
+                    onOpenShelfSwitcher = { showShelfSwitcher = true },
+                    onSelectionModeChange = { isExploreSelectionMode = it },
+                    onShowMessage = { message -> transferViewModel.showFeedback(message) }
                 )
             }
 
@@ -416,6 +445,24 @@ fun CocktailApp(
                             navController.popBackStack()
                         }
                     }
+                )
+            }
+
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    imageDisplayMode = imageDisplayMode,
+                    isDarkMode = isDarkMode,
+                    onSelectImageDisplayMode = onSelectImageDisplayMode,
+                    onToggleDarkMode = onToggleDarkMode,
+                    onOpenManageStylesClick = { showManageStylesSheet = true },
+                    onOpenTipsClick = { navController.navigate(Routes.TIPS) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.TIPS) {
+                TipsScreen(
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
         }
@@ -545,13 +592,20 @@ fun CocktailApp(
         )
     }
 
-    if (showDisplaySettingsSheet) {
-        DisplaySettingsBottomSheet(
-            imageDisplayMode = imageDisplayMode,
-            isDarkMode = isDarkMode,
-            onSelectImageDisplayMode = onSelectImageDisplayMode,
-            onToggleDarkMode = onToggleDarkMode,
-            onDismiss = { showDisplaySettingsSheet = false }
+    if (showManageStylesSheet) {
+        ManageStylesBottomSheet(
+            customStyles = stylesState.customStyles,
+            usageCountsByNormalizedName = stylesState.usageCountsByNormalizedName,
+            onCreateStyle = { name, color, onResult ->
+                stylesViewModel.createStyle(name, color, onResult)
+            },
+            onUpdateStyle = { style, newName, newColor, onResult ->
+                stylesViewModel.updateStyle(style.id, newName, newColor, onResult)
+            },
+            onDeleteStyle = { style ->
+                stylesViewModel.deleteStyle(style)
+            },
+            onDismiss = { showManageStylesSheet = false }
         )
     }
 

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
+import com.example.cocktailmanager.domain.model.StyleOption
 
 @Composable
 fun drinkColorSwatch(color: DrinkColor): Color {
@@ -32,53 +33,101 @@ fun drinkColorSwatch(color: DrinkColor): Color {
     return when (color) {
         DrinkColor.AMBER -> if (isDark) Color(0xFFE89B3C) else Color(0xFFD6811E)
         DrinkColor.RUBY -> if (isDark) Color(0xFFE65363) else Color(0xFFC93446)
+        DrinkColor.ROSE -> if (isDark) SpritzAccentDark else SpritzAccentLight
+        DrinkColor.PEACH -> if (isDark) Color(0xFFF07852) else Color(0xFFD95932)
         DrinkColor.CITRUS -> if (isDark) Color(0xFFF2BC38) else Color(0xFFDFA112)
         DrinkColor.LIME -> if (isDark) Color(0xFF63C76A) else Color(0xFF3E9E47)
+        DrinkColor.TEAL -> if (isDark) TropicalAccentDark else TropicalAccentLight
         DrinkColor.BLUE -> if (isDark) Color(0xFF34B3E8) else Color(0xFF198CC2)
+        DrinkColor.INDIGO -> if (isDark) ClassicAccentDark else ClassicAccentLight
         DrinkColor.BERRY -> if (isDark) Color(0xFFB374E0) else Color(0xFF8C4BBF)
-        DrinkColor.PEACH -> if (isDark) Color(0xFFF07852) else Color(0xFFD95932)
         DrinkColor.CREAM -> if (isDark) Color(0xFFEBD9BE) else Color(0xFFCBB18A)
         DrinkColor.ESPRESSO -> if (isDark) Color(0xFF8D5B3A) else Color(0xFF643B20)
     }
 }
+
+data class StyleColorPair(
+    val container: Color,
+    val accent: Color
+)
+
+private val ClassicContainerLight = Color(0xFFE6E0F7)
+private val ClassicContainerDark = Color(0xFF33284F)
+private val ClassicAccentLight = Color(0xFF5B4794)
+private val ClassicAccentDark = Color(0xFFC4B5F7)
+
+private val SpiritForwardContainerLight = Color(0xFFFFDBCE)
+private val SpiritForwardContainerDark = Color(0xFF5B230B)
+private val SpiritForwardAccentLight = Color(0xFF9A4522)
+private val SpiritForwardAccentDark = Color(0xFFFFB59A)
 
 private val SourContainerLight = Color(0xFFF5DFAA)
 private val SourContainerDark = Color(0xFF3E2F14)
 private val SourAccentLight = Color(0xFF9A5E00)
 private val SourAccentDark = Color(0xFFF0B429)
 
+private val RefreshingContainerLight = Color(0xFFC8EDD6)
+private val RefreshingContainerDark = Color(0xFF1A3E2C)
+private val RefreshingAccentLight = Color(0xFF2B6F4B)
+private val RefreshingAccentDark = Color(0xFF7ED6A4)
+
 private val TropicalContainerLight = Color(0xFFC6ECEB)
 private val TropicalContainerDark = Color(0xFF133B3F)
 private val TropicalAccentLight = Color(0xFF007782)
 private val TropicalAccentDark = Color(0xFF3FD0C9)
 
+private val SpritzContainerLight = Color(0xFFFFD9E2)
+private val SpritzContainerDark = Color(0xFF531B2D)
+private val SpritzAccentLight = Color(0xFFC4345D)
+private val SpritzAccentDark = Color(0xFFFF8DA9)
+
+fun categoryDefaultColors(category: CocktailCategory, isDark: Boolean): StyleColorPair =
+    when (category) {
+        CocktailCategory.CLASSIC -> StyleColorPair(
+            container = if (isDark) ClassicContainerDark else ClassicContainerLight,
+            accent = if (isDark) ClassicAccentDark else ClassicAccentLight
+        )
+        CocktailCategory.SPIRIT_FORWARD -> StyleColorPair(
+            container = if (isDark) SpiritForwardContainerDark else SpiritForwardContainerLight,
+            accent = if (isDark) SpiritForwardAccentDark else SpiritForwardAccentLight
+        )
+        CocktailCategory.SOUR -> StyleColorPair(
+            container = if (isDark) SourContainerDark else SourContainerLight,
+            accent = if (isDark) SourAccentDark else SourAccentLight
+        )
+        CocktailCategory.REFRESHING -> StyleColorPair(
+            container = if (isDark) RefreshingContainerDark else RefreshingContainerLight,
+            accent = if (isDark) RefreshingAccentDark else RefreshingAccentLight
+        )
+        CocktailCategory.TROPICAL -> StyleColorPair(
+            container = if (isDark) TropicalContainerDark else TropicalContainerLight,
+            accent = if (isDark) TropicalAccentDark else TropicalAccentLight
+        )
+        CocktailCategory.SPRITZ -> StyleColorPair(
+            container = if (isDark) SpritzContainerDark else SpritzContainerLight,
+            accent = if (isDark) SpritzAccentDark else SpritzAccentLight
+        )
+    }
+
 @Composable
 fun categoryContainerColor(category: CocktailCategory): Color {
-    val scheme = MaterialTheme.colorScheme
-    val isDark = scheme.surface.luminance() < 0.5f
-    return when (category) {
-        CocktailCategory.SPIRIT_FORWARD -> scheme.primaryContainer
-        CocktailCategory.SOUR -> if (isDark) SourContainerDark else SourContainerLight
-        CocktailCategory.REFRESHING -> scheme.secondaryContainer
-        CocktailCategory.TROPICAL -> if (isDark) TropicalContainerDark else TropicalContainerLight
-        CocktailCategory.SPRITZ -> scheme.primaryContainer
-        CocktailCategory.CLASSIC -> scheme.surfaceContainerHighest
-    }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return categoryDefaultColors(category, isDark).container
 }
 
 @Composable
 fun categoryAccentColor(category: CocktailCategory): Color {
-    val scheme = MaterialTheme.colorScheme
-    val isDark = scheme.surface.luminance() < 0.5f
-    return when (category) {
-        CocktailCategory.SPIRIT_FORWARD -> scheme.primary
-        CocktailCategory.SOUR -> if (isDark) SourAccentDark else SourAccentLight
-        CocktailCategory.REFRESHING -> scheme.secondary
-        CocktailCategory.TROPICAL -> if (isDark) TropicalAccentDark else TropicalAccentLight
-        CocktailCategory.SPRITZ -> scheme.primary
-        CocktailCategory.CLASSIC -> scheme.onSurfaceVariant
-    }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return categoryDefaultColors(category, isDark).accent
 }
+
+@Composable
+fun styleOptionAccentColor(option: StyleOption): Color =
+    when {
+        option.customColor != null -> drinkColorSwatch(option.customColor)
+        option.builtInCategory != null -> categoryAccentColor(option.builtInCategory)
+        else -> categoryAccentColor(CocktailCategory.CLASSIC)
+    }
 
 @Composable
 fun GlasswareBadge(
@@ -100,12 +149,10 @@ fun GlasswareBadge(
     } else {
         categoryContainerColor(category)
     }
-    val liquidColor = when {
-        customSwatch != null -> customSwatch.copy(alpha = 0.72f)
-        category == CocktailCategory.SOUR || category == CocktailCategory.TROPICAL -> {
-            categoryAccentColor(category).copy(alpha = if (isDark) 0.78f else 0.82f)
-        }
-        else -> categoryAccentColor(category).copy(alpha = 0.45f)
+    val liquidColor = if (customSwatch != null) {
+        customSwatch.copy(alpha = 0.72f)
+    } else {
+        categoryAccentColor(category).copy(alpha = if (isDark) 0.72f else 0.76f)
     }
     val outlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
 

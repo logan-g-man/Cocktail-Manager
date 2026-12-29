@@ -5,6 +5,7 @@ import com.example.cocktailmanager.data.repository.CocktailRepository
 import com.example.cocktailmanager.data.repository.IngredientOperationResult
 import com.example.cocktailmanager.data.repository.ShelfOperationResult
 import com.example.cocktailmanager.data.repository.StarterImportResult
+import com.example.cocktailmanager.data.repository.StyleOperationResult
 import com.example.cocktailmanager.data.transfer.BackupPayloadType
 import com.example.cocktailmanager.data.transfer.BarIngredientExportItem
 import com.example.cocktailmanager.data.transfer.BarShelfExportItem
@@ -23,11 +24,13 @@ import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DEFAULT_BAR_SHELF_NAME
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.resolvePrimaryBuiltInCategory
 import com.example.cocktailmanager.ui.transfer.BackupTransferViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -466,17 +469,136 @@ class BackupTransferTest {
         assertEquals(2, decoded.barIngredients.size)
         assertTrue(decoded.barIngredients.first { it.name == "Gin" }.isOnHand)
     }
+
+    @Test
+    fun `encodeRecipes round-trips multiple recipes and preserves blank baseSpirit`() {
+        val mocktail = Cocktail(
+            id = 10L,
+            name = "Zero Proof Fizz",
+            description = "Refreshing citrus fizz",
+            category = CocktailCategory.REFRESHING,
+            baseSpirit = "",
+            glassware = GlasswareType.HIGHBALL,
+            garnish = "Lime wheel",
+            instructions = listOf("Build over ice and top with soda."),
+            isFavorite = true,
+            isCustom = true,
+            ingredients = listOf(
+                CocktailIngredientItem(
+                    ingredient = Ingredient(1L, "Lime Juice", IngredientCategory.JUICES_MIXERS, isOnHand = false),
+                    amount = "1 oz",
+                    isOptional = false,
+                    sortOrder = 0
+                )
+            )
+        )
+        val spritz = Cocktail(
+            id = 11L,
+            name = "Aperol Spritz",
+            description = "Bright aperitivo",
+            category = CocktailCategory.SPRITZ,
+            baseSpirit = "Aperol",
+            glassware = GlasswareType.WINE,
+            garnish = "Orange slice",
+            instructions = listOf("Build over ice."),
+            isFavorite = false,
+            isCustom = false,
+            ingredients = listOf(
+                CocktailIngredientItem(
+                    ingredient = Ingredient(2L, "Aperol", IngredientCategory.LIQUEURS, isOnHand = false),
+                    amount = "2 oz",
+                    isOptional = false,
+                    sortOrder = 0
+                )
+            )
+        )
+
+        val json = CocktailBackupCodec.encodeRecipes(
+            cocktails = listOf(mocktail, spritz),
+            exportedAt = 42_000L
+        )
+        val decoded = CocktailBackupCodec.decode(json).getOrThrow()
+
+        assertEquals(BackupPayloadType.RECIPE, decoded.type)
+        assertTrue(decoded.isMultiRecipeShare)
+        assertEquals(2, decoded.recipes.size)
+        assertEquals("", decoded.recipes[0].baseSpirit)
+        assertEquals("", decoded.recipes[0].toDraft().baseSpirit)
+        assertEquals("Aperol", decoded.recipes[1].baseSpirit)
+    }
+
+    @Test
+    fun backupRoundTripPreservesMultipleStylesAndCustomStyleDefaultColors() {
+        val customStyles = listOf(
+            CustomStyle(id = 1L, name = "Smoky", defaultColor = DrinkColor.ESPRESSO),
+            CustomStyle(id = 2L, name = "Spritz", defaultColor = DrinkColor.PEACH)
+        )
+        val recipe = Cocktail(
+            id = 42L,
+            name = "Smoky Sunset",
+            description = "Layered citrus and smoke",
+            category = CocktailCategory.SOUR,
+            styles = listOf("Smoky", CocktailCategory.SOUR.displayName, "Spritz"),
+            primaryStyleColor = DrinkColor.ESPRESSO,
+            baseSpirit = "Mezcal",
+            glassware = GlasswareType.ROCKS,
+            iconColor = null,
+            garnish = "Grapefruit peel",
+            instructions = listOf("Shake with ice", "Strain over a large cube"),
+            isFavorite = true,
+            isCustom = true,
+            ingredients = listOf(
+                CocktailIngredientItem(
+                    Ingredient(1L, "Mezcal", IngredientCategory.SPIRITS, isOnHand = true),
+                    "2 oz"
+                )
+            )
+        )
+        val payload = CocktailBackupPayload(
+            type = BackupPayloadType.BACKUP,
+            exportedAt = 1_700_000_000_000L,
+            recipes = listOf(recipe.toExportItem(includeFavorite = true)),
+            barIngredients = emptyList(),
+            customStyles = customStyles.map { it.toExportItem() }
+        )
+
+        val encoded = CocktailBackupCodec.encodePayload(payload)
+        val decoded = CocktailBackupCodec.decode(encoded).getOrThrow()
+
+        assertEquals(2, decoded.customStyles.size)
+        assertEquals("Smoky", decoded.customStyles[0].name)
+        assertEquals(DrinkColor.ESPRESSO, decoded.customStyles[0].defaultColor)
+        assertEquals("Spritz", decoded.customStyles[1].name)
+        assertEquals(DrinkColor.PEACH, decoded.customStyles[1].defaultColor)
+        assertEquals(listOf("Smoky", "Sour", "Spritz"), decoded.recipes.single().styles)
+        assertEquals(listOf("Smoky", "Sour", "Spritz"), decoded.recipes.single().toDraft().styles)
+
+        val formatted = RecipeTextFormatter.format(recipe)
+        assertTrue(formatted.contains("Smoky / Sour / Spritz"))
+
+        // Styleless recipe round-trips with empty styles list and clean formatted text
+        val styleless = recipe.copy(id = 43L, name = "Plain Sipper", styles = emptyList(), primaryStyleColor = null)
+        val stylelessEncoded = CocktailBackupCodec.encodeSingleRecipe(styleless)
+        val stylelessDecoded = CocktailBackupCodec.decode(stylelessEncoded).getOrThrow()
+        assertEquals(emptyList<String>(), stylelessDecoded.recipes.single().styles)
+        assertEquals(emptyList<String>(), stylelessDecoded.recipes.single().toDraft().styles)
+        val stylelessText = RecipeTextFormatter.format(styleless)
+        assertFalse(stylelessText.contains("• •"))
+        assertTrue(stylelessText.lines()[1].startsWith("Rocks Glass"))
+    }
 }
 
 private class InMemoryTransferRepository : CocktailRepository {
     private var nextIngredientId = 1L
     private var nextCocktailId = 1L
     private var nextShelfId = 2L
+    private var nextStyleId = 1L
     private val shelvesFlow = MutableStateFlow(
         listOf(BarShelf(id = 1L, name = DEFAULT_BAR_SHELF_NAME, isActive = true, onHandCount = 0))
     )
     private val ingredientsFlow = MutableStateFlow<List<Ingredient>>(emptyList())
     private val cocktailsFlow = MutableStateFlow<List<Cocktail>>(emptyList())
+    private val customStylesFlow = MutableStateFlow<List<CustomStyle>>(emptyList())
 
     override fun observeBarShelves(): Flow<List<BarShelf>> = shelvesFlow
     override fun observeActiveShelf(): Flow<BarShelf?> = shelvesFlow.map { it.firstOrNull { s -> s.isActive } }
@@ -502,12 +624,57 @@ private class InMemoryTransferRepository : CocktailRepository {
     override fun observeCocktail(cocktailId: Long): Flow<Cocktail?> =
         cocktailsFlow.map { list -> list.find { it.id == cocktailId } }
     override fun observeAllIngredients(): Flow<List<Ingredient>> = ingredientsFlow
+    override fun observeCustomStyles(): Flow<List<CustomStyle>> = customStylesFlow
+    override suspend fun createCustomStyle(name: String, defaultColor: DrinkColor): StyleOperationResult {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return StyleOperationResult.Invalid("Style name cannot be blank")
+        val normalized = normalizeIngredientName(cleaned)
+        val builtIn = CocktailCategory.entries.find { normalizeIngredientName(it.displayName) == normalized }
+        if (builtIn != null) return StyleOperationResult.DuplicateName(builtIn.displayName)
+        val existing = customStylesFlow.value.find { normalizeIngredientName(it.name) == normalized }
+        if (existing != null) return StyleOperationResult.DuplicateName(existing.name)
+        val created = CustomStyle(id = nextStyleId++, name = cleaned, defaultColor = defaultColor)
+        customStylesFlow.value = (customStylesFlow.value + created).sortedBy { it.name.lowercase() }
+        return StyleOperationResult.Success(created)
+    }
+    override suspend fun updateCustomStyle(
+        styleId: Long,
+        newName: String,
+        newDefaultColor: DrinkColor
+    ): StyleOperationResult {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return StyleOperationResult.Invalid("Style name cannot be blank")
+        val normalized = normalizeIngredientName(cleaned)
+        val builtIn = CocktailCategory.entries.find { normalizeIngredientName(it.displayName) == normalized }
+        if (builtIn != null) return StyleOperationResult.DuplicateName(builtIn.displayName)
+        val collision = customStylesFlow.value.find {
+            it.id != styleId && normalizeIngredientName(it.name) == normalized
+        }
+        if (collision != null) return StyleOperationResult.DuplicateName(collision.name)
+        val current = customStylesFlow.value.find { it.id == styleId }
+            ?: return StyleOperationResult.Invalid("Style not found")
+        val updated = current.copy(name = cleaned, defaultColor = newDefaultColor)
+        customStylesFlow.value = customStylesFlow.value
+            .map { if (it.id == styleId) updated else it }
+            .sortedBy { it.name.lowercase() }
+        return StyleOperationResult.Success(updated)
+    }
+    override suspend fun deleteCustomStyle(styleId: Long) {
+        customStylesFlow.value = customStylesFlow.value.filterNot { it.id == styleId }
+    }
     override suspend fun getCocktail(cocktailId: Long): Cocktail? =
         cocktailsFlow.value.find { it.id == cocktailId }
 
     override suspend fun toggleFavorite(cocktailId: Long, isFavorite: Boolean) {
         cocktailsFlow.value = cocktailsFlow.value.map {
             if (it.id == cocktailId) it.copy(isFavorite = isFavorite) else it
+        }
+    }
+
+    override suspend fun setFavorites(cocktailIds: Collection<Long>, isFavorite: Boolean) {
+        val idSet = cocktailIds.toSet()
+        cocktailsFlow.value = cocktailsFlow.value.map {
+            if (it.id in idSet) it.copy(isFavorite = isFavorite) else it
         }
     }
 
@@ -556,11 +723,14 @@ private class InMemoryTransferRepository : CocktailRepository {
             val ing = ingredientsFlow.value.first { it.id == ingId }
             CocktailIngredientItem(ing, ingDraft.amount, ingDraft.isOptional, idx)
         }
+        val resolvedStyles = draft.styles.map { it.trim() }.filter { it.isNotEmpty() }
+        val resolvedCategory = resolvePrimaryBuiltInCategory(resolvedStyles, fallback = draft.category)
         val cocktail = Cocktail(
             id = id,
             name = draft.name,
             description = draft.description,
-            category = draft.category,
+            category = resolvedCategory,
+            styles = resolvedStyles,
             baseSpirit = draft.baseSpirit,
             glassware = draft.glassware,
             iconColor = draft.iconColor,
@@ -579,11 +749,17 @@ private class InMemoryTransferRepository : CocktailRepository {
         cocktailsFlow.value = cocktailsFlow.value.filterNot { it.id == cocktailId }
     }
 
+    override suspend fun deleteCocktails(cocktailIds: Collection<Long>) {
+        val idSet = cocktailIds.toSet()
+        cocktailsFlow.value = cocktailsFlow.value.filterNot { it.id in idSet }
+    }
+
     override suspend fun exportFullBackup(): CocktailBackupPayload = CocktailBackupPayload(
         type = BackupPayloadType.BACKUP,
         exportedAt = 0L,
         recipes = cocktailsFlow.value.map { it.toExportItem(includeFavorite = true) },
-        barIngredients = ingredientsFlow.value.map { it.toExportItem() }
+        barIngredients = ingredientsFlow.value.map { it.toExportItem() },
+        customStyles = customStylesFlow.value.map { it.toExportItem() }
     )
 
     override suspend fun previewImport(payload: CocktailBackupPayload): ImportPreview {

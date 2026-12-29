@@ -8,7 +8,9 @@ object RecipeTextFormatter {
         appendLine(cocktail.name.trim())
 
         val metaParts = buildList {
-            add(cocktail.category.displayName)
+            if (cocktail.styles.isNotEmpty()) {
+                add(cocktail.styles.joinToString(" / "))
+            }
             add(cocktail.glassware.displayName)
             if (cocktail.garnish.isNotBlank()) {
                 add("Garnish: ${cocktail.garnish.trim()}")

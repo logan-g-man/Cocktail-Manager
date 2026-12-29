@@ -40,10 +40,15 @@ class CanMakeViewModel(
         val activeShelf = shelves.firstOrNull { it.isActive } ?: shelves.firstOrNull()
         val evaluated = CocktailMatcher.evaluateAll(cocktails)
         val onHandCount = ingredients.count { it.isOnHand }
-        val ready = evaluated.filter { it.status == CocktailMatchStatus.CAN_MAKE }
-        val almost = evaluated.filter {
-            it.status == CocktailMatchStatus.ALMOST_THERE && it.onHandRequiredCount > 0
-        }
+        val ready = evaluated
+            .filter { it.status == CocktailMatchStatus.CAN_MAKE }
+            .sortedBy { it.cocktail.name.lowercase() }
+        val almost = evaluated
+            .filter { it.status == CocktailMatchStatus.ALMOST_THERE && it.onHandRequiredCount > 0 }
+            .sortedWith(
+                compareBy<CocktailMatch> { it.missingCount }
+                    .thenBy { it.cocktail.name.lowercase() }
+            )
 
         CanMakeUiState(
             activeShelf = activeShelf,

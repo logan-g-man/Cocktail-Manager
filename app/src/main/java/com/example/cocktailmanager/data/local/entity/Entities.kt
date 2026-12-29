@@ -1,5 +1,6 @@
 package com.example.cocktailmanager.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -10,10 +11,12 @@ import com.example.cocktailmanager.domain.model.BarShelf
 import com.example.cocktailmanager.domain.model.Cocktail
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailIngredientItem
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.findBuiltInCategoryByStyleName
 
 @Entity(tableName = "cocktails")
 data class CocktailEntity(
@@ -22,6 +25,8 @@ data class CocktailEntity(
     val name: String,
     val description: String,
     val category: CocktailCategory,
+    @ColumnInfo(defaultValue = "")
+    val styles: List<String> = emptyList(),
     val baseSpirit: String,
     val glassware: GlasswareType,
     val iconColor: DrinkColor? = null,
@@ -31,6 +36,18 @@ data class CocktailEntity(
     val instructions: List<String>,
     val isFavorite: Boolean = false,
     val isCustom: Boolean = false
+)
+
+@Entity(
+    tableName = "custom_styles",
+    indices = [Index(value = ["normalizedName"], unique = true)]
+)
+data class CustomStyleEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val name: String,
+    val normalizedName: String = normalizeIngredientName(name),
+    val defaultColor: DrinkColor
 )
 
 @Entity(
@@ -168,29 +185,55 @@ fun IngredientEntity.toDomain(isOnHandOverride: Boolean = isOnHand): Ingredient 
     isOnHand = isOnHandOverride
 )
 
-fun CocktailWithIngredientDetails.toDomain(onHandIngredientIds: Set<Long>? = null): Cocktail = Cocktail(
-    id = cocktail.id,
-    name = cocktail.name,
-    description = cocktail.description,
-    category = cocktail.category,
-    baseSpirit = cocktail.baseSpirit,
-    glassware = cocktail.glassware,
-    iconColor = cocktail.iconColor,
-    imageUri = cocktail.imageUri,
-    imageAttribution = cocktail.imageAttribution,
-    garnish = cocktail.garnish,
-    instructions = cocktail.instructions,
-    isFavorite = cocktail.isFavorite,
-    isCustom = cocktail.isCustom,
-    ingredients = ingredientRefs
-        .sortedBy { it.crossRef.sortOrder }
-        .map { ref ->
-            val onHand = onHandIngredientIds?.contains(ref.ingredient.id) ?: ref.ingredient.isOnHand
-            CocktailIngredientItem(
-                ingredient = ref.ingredient.toDomain(isOnHandOverride = onHand),
-                amount = ref.crossRef.amount,
-                isOptional = ref.crossRef.isOptional,
-                sortOrder = ref.crossRef.sortOrder
-            )
-        }
+fun CustomStyleEntity.toDomain(): CustomStyle = CustomStyle(
+    id = id,
+    name = name,
+    defaultColor = defaultColor
 )
+
+fun CocktailWithIngredientDetails.toDomain(
+    onHandIngredientIds: Set<Long>? = null,
+    customStyleColorsByNormalizedName: Map<String, DrinkColor> = emptyMap()
+): Cocktail {
+    val resolvedStyles = cocktail.styles
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { normalizeIngredientName(it) }
+
+    val primaryStyleName = resolvedStyles.firstOrNull()
+    val primaryBuiltIn = primaryStyleName?.let { findBuiltInCategoryByStyleName(it) }
+    val primaryStyleColor = if (primaryStyleName != null && primaryBuiltIn == null) {
+        customStyleColorsByNormalizedName[normalizeIngredientName(primaryStyleName)]
+    } else {
+        null
+    }
+
+    return Cocktail(
+        id = cocktail.id,
+        name = cocktail.name,
+        description = cocktail.description,
+        category = primaryBuiltIn ?: cocktail.category,
+        styles = resolvedStyles,
+        primaryStyleColor = primaryStyleColor,
+        baseSpirit = cocktail.baseSpirit,
+        glassware = cocktail.glassware,
+        iconColor = cocktail.iconColor,
+        imageUri = cocktail.imageUri,
+        imageAttribution = cocktail.imageAttribution,
+        garnish = cocktail.garnish,
+        instructions = cocktail.instructions,
+        isFavorite = cocktail.isFavorite,
+        isCustom = cocktail.isCustom,
+        ingredients = ingredientRefs
+            .sortedBy { it.crossRef.sortOrder }
+            .map { ref ->
+                val onHand = onHandIngredientIds?.contains(ref.ingredient.id) ?: ref.ingredient.isOnHand
+                CocktailIngredientItem(
+                    ingredient = ref.ingredient.toDomain(isOnHandOverride = onHand),
+                    amount = ref.crossRef.amount,
+                    isOptional = ref.crossRef.isOptional,
+                    sortOrder = ref.crossRef.sortOrder
+                )
+            }
+    )
+}

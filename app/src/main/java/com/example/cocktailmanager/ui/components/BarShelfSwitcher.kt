@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
@@ -135,7 +137,7 @@ fun BarShelfSwitcherBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .bottomSheetVerticalScroll()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -380,6 +382,7 @@ fun CreateBarShelfDialog(
                     },
                     label = { Text("Shelf name") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     isError = errorMessage != null || isDuplicate,
                     supportingText = when {
                         errorMessage != null -> {
@@ -408,7 +411,9 @@ fun CreateBarShelfDialog(
                         null
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
 
                 if (existingShelves.isNotEmpty()) {
@@ -530,44 +535,54 @@ fun RenameBarShelfDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename Shelf") },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = {
-                    name = it
-                    errorMessage = null
-                },
-                label = { Text("Shelf name") },
-                singleLine = true,
-                isError = errorMessage != null || isDuplicate,
-                supportingText = when {
-                    errorMessage != null -> {
-                        { Text(errorMessage!!) }
-                    }
-                    isDuplicate -> {
-                        { Text("A shelf with this name already exists.") }
-                    }
-                    else -> null
-                },
-                trailingIcon = if (name.isNotEmpty()) {
-                    {
-                        IconButton(
-                            onClick = {
-                                name = ""
-                                errorMessage = null
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Clear,
-                                contentDescription = "Clear name"
-                            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        errorMessage = null
+                    },
+                    label = { Text("Shelf name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    isError = errorMessage != null || isDuplicate,
+                    supportingText = when {
+                        errorMessage != null -> {
+                            { Text(errorMessage!!) }
                         }
-                    }
-                } else {
-                    null
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+                        isDuplicate -> {
+                            { Text("A shelf with this name already exists.") }
+                        }
+                        else -> null
+                    },
+                    trailingIcon = if (name.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    name = ""
+                                    errorMessage = null
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = "Clear name"
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                )
+            }
         },
         confirmButton = {
             TextButton(

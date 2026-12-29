@@ -7,15 +7,21 @@ import androidx.lifecycle.viewModelScope
 import com.example.cocktailmanager.data.local.CocktailPhotoStorage
 import com.example.cocktailmanager.data.local.entity.normalizeIngredientName
 import com.example.cocktailmanager.data.repository.CocktailRepository
+import com.example.cocktailmanager.data.repository.StyleOperationResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.cocktailmanager.domain.model.CocktailCategory
 import com.example.cocktailmanager.domain.model.CocktailDraft
 import com.example.cocktailmanager.domain.model.CocktailIngredientDraft
+import com.example.cocktailmanager.domain.model.CustomStyle
 import com.example.cocktailmanager.domain.model.DrinkColor
 import com.example.cocktailmanager.domain.model.GlasswareType
 import com.example.cocktailmanager.domain.model.Ingredient
 import com.example.cocktailmanager.domain.model.IngredientCategory
+import com.example.cocktailmanager.domain.model.StyleOption
+import com.example.cocktailmanager.domain.model.buildAvailableStyles
+import com.example.cocktailmanager.domain.model.findBuiltInCategoryByStyleName
+import com.example.cocktailmanager.domain.model.resolvePrimaryBuiltInCategory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,8 +50,13 @@ data class RecipeEditorUiState(
     val name: String = "",
     val description: String = "",
     val baseSpirit: String = "",
+    val baseSpiritCategory: IngredientCategory = IngredientCategory.SPIRITS,
     val garnish: String = "",
     val category: CocktailCategory = CocktailCategory.CLASSIC,
+    val selectedStyles: List<String> = emptyList(),
+    val availableStyles: List<StyleOption> = buildAvailableStyles(emptyList()),
+    val customStyles: List<CustomStyle> = emptyList(),
+    val styleUsageCounts: Map<String, Int> = emptyMap(),
     val glassware: GlasswareType = GlasswareType.ROCKS,
     val iconColor: DrinkColor? = null,
     val imageUri: String? = null,
@@ -62,8 +73,30 @@ data class RecipeEditorUiState(
     val ingredientsError: String? = null,
     val unmatchedIngredientRowIds: Set<Int> = emptySet()
 ) {
+    val knownBaseOptions: List<Ingredient>
+        get() = knownIngredients
+            .filter { it.category.isBaseSpiritOrLiqueur() }
+            .sortedBy { it.name.lowercase() }
+
     val knownSpirits: List<Ingredient>
-        get() = knownIngredients.filter { it.category == IngredientCategory.SPIRITS }
+        get() = knownBaseOptions
+
+    val primaryStyleName: String?
+        get() = selectedStyles.firstOrNull()?.takeIf { it.isNotBlank() }
+
+    val primaryStyleOption: StyleOption?
+        get() {
+            val primary = primaryStyleName ?: return null
+            return availableStyles.find { it.name.equals(primary, ignoreCase = true) }
+                ?: StyleOption(
+                    name = primary,
+                    builtInCategory = findBuiltInCategoryByStyleName(primary),
+                    customColor = null
+                )
+        }
+
+    val resolvedAutoIconColor: DrinkColor?
+        get() = iconColor ?: primaryStyleOption?.customColor
 }
 
 class RecipeEditorViewModel(
@@ -85,8 +118,10 @@ class RecipeEditorViewModel(
 
     val uiState: StateFlow<RecipeEditorUiState> = combine(
         formState,
-        repository.observeAllIngredients()
-    ) { form, known ->
+        repository.observeAllIngredients(),
+        repository.observeCustomStyles(),
+        repository.observeAllCocktails()
+    ) { form, known, customStyles, cocktails ->
         val knownByNormalized = known.associateBy { normalizeIngredientName(it.name) }
         val prunedUnmatchedRows = form.unmatchedIngredientRowIds.filter { rowId ->
             val row = form.ingredients.find { it.rowId == rowId }
@@ -101,10 +136,35 @@ class RecipeEditorViewModel(
             trimmedBaseSpirit.equals(initialBaseSpirit, ignoreCase = true)
         val baseSpiritMatched = trimmedBaseSpirit.isEmpty() ||
             matchesInitialBaseSpirit ||
-            knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]?.category == IngredientCategory.SPIRITS
+            knownByNormalized[normalizeIngredientName(trimmedBaseSpirit)]
+                ?.category
+                ?.isBaseSpiritOrLiqueur() == true
+
+        val builtStyles = buildAvailableStyles(customStyles)
+        val extraSelectedStyles = form.selectedStyles
+            .filter { selected ->
+                builtStyles.none { it.name.equals(selected, ignoreCase = true) }
+            }
+            .map { orphanName ->
+                StyleOption(name = orphanName, builtInCategory = null, customColor = null)
+            }
+
+        val usageCounts = mutableMapOf<String, Int>()
+        cocktails.forEach { cocktail ->
+            cocktail.styles
+                .map { normalizeIngredientName(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .forEach { key ->
+                    usageCounts[key] = (usageCounts[key] ?: 0) + 1
+                }
+        }
 
         form.copy(
             knownIngredients = known,
+            availableStyles = builtStyles + extraSelectedStyles,
+            customStyles = customStyles,
+            styleUsageCounts = usageCounts,
             baseSpiritError = if (baseSpiritMatched) null else form.baseSpiritError,
             unmatchedIngredientRowIds = prunedUnmatchedRows,
             ingredientsError = if (
@@ -147,6 +207,10 @@ class RecipeEditorViewModel(
                         ?.takeUnless { CocktailPhotoStorage.isBundledAssetUri(it) }
                     val activeAttribution = if (activeImageUri != null) existing.imageAttribution else null
 
+                    val loadedStyles = existing.styles
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+
                     formState.update {
                         it.copy(
                             isEditMode = true,
@@ -156,6 +220,7 @@ class RecipeEditorViewModel(
                             baseSpirit = existing.baseSpirit,
                             garnish = existing.garnish,
                             category = existing.category,
+                            selectedStyles = loadedStyles,
                             glassware = existing.glassware,
                             iconColor = existing.iconColor,
                             imageUri = activeImageUri,
@@ -185,8 +250,23 @@ class RecipeEditorViewModel(
         formState.update { it.copy(baseSpirit = value, baseSpiritError = null) }
     }
 
+    fun onBaseSpiritCategoryChange(category: IngredientCategory) {
+        if (!category.isBaseSpiritOrLiqueur()) return
+        formState.update { it.copy(baseSpiritCategory = category) }
+    }
+
     fun onSelectBaseSpirit(spirit: Ingredient) {
-        formState.update { it.copy(baseSpirit = spirit.name, baseSpiritError = null) }
+        formState.update {
+            it.copy(
+                baseSpirit = spirit.name,
+                baseSpiritCategory = if (spirit.category.isBaseSpiritOrLiqueur()) {
+                    spirit.category
+                } else {
+                    it.baseSpiritCategory
+                },
+                baseSpiritError = null
+            )
+        }
     }
 
     fun createBaseSpirit() {
@@ -197,8 +277,14 @@ class RecipeEditorViewModel(
             normalizeIngredientName(it.name) == normalized
         }
         if (existing != null) {
-            if (existing.category == IngredientCategory.SPIRITS) {
-                formState.update { it.copy(baseSpirit = existing.name, baseSpiritError = null) }
+            if (existing.category.isBaseSpiritOrLiqueur()) {
+                formState.update {
+                    it.copy(
+                        baseSpirit = existing.name,
+                        baseSpiritCategory = existing.category,
+                        baseSpiritError = null
+                    )
+                }
             } else {
                 formState.update {
                     it.copy(
@@ -209,10 +295,14 @@ class RecipeEditorViewModel(
             return
         }
 
+        val targetCategory = formState.value.baseSpiritCategory
+            .takeIf { it.isBaseSpiritOrLiqueur() }
+            ?: IngredientCategory.SPIRITS
+
         viewModelScope.launch {
             repository.addIngredient(
                 name = trimmed,
-                category = IngredientCategory.SPIRITS,
+                category = targetCategory,
                 isOnHand = false
             )
             formState.update { it.copy(baseSpirit = trimmed, baseSpiritError = null) }
@@ -220,7 +310,104 @@ class RecipeEditorViewModel(
     }
 
     fun onCategoryChange(category: CocktailCategory) {
-        formState.update { it.copy(category = category) }
+        formState.update {
+            it.copy(
+                category = category,
+                selectedStyles = listOf(category.displayName)
+            )
+        }
+    }
+
+    fun onToggleStyle(styleName: String) {
+        val cleaned = styleName.trim()
+        if (cleaned.isEmpty()) return
+        formState.update { state ->
+            val existing = state.selectedStyles.find { it.equals(cleaned, ignoreCase = true) }
+            val updated = if (existing != null) {
+                state.selectedStyles.filterNot { it.equals(cleaned, ignoreCase = true) }
+            } else {
+                state.selectedStyles + cleaned
+            }
+            state.copy(
+                selectedStyles = updated,
+                category = resolvePrimaryBuiltInCategory(updated, fallback = CocktailCategory.CLASSIC)
+            )
+        }
+    }
+
+    fun createCustomStyle(
+        name: String,
+        defaultColor: DrinkColor,
+        onResult: (StyleOperationResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.createCustomStyle(name = name, defaultColor = defaultColor)
+            if (result is StyleOperationResult.Success) {
+                formState.update { state ->
+                    val alreadySelected = state.selectedStyles.any {
+                        it.equals(result.style.name, ignoreCase = true)
+                    }
+                    val updated = if (alreadySelected) {
+                        state.selectedStyles
+                    } else {
+                        state.selectedStyles + result.style.name
+                    }
+                    state.copy(
+                        selectedStyles = updated,
+                        category = resolvePrimaryBuiltInCategory(updated, fallback = CocktailCategory.CLASSIC)
+                    )
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun updateCustomStyle(
+        style: CustomStyle,
+        newName: String,
+        newDefaultColor: DrinkColor,
+        onResult: (StyleOperationResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.updateCustomStyle(
+                styleId = style.id,
+                newName = newName,
+                newDefaultColor = newDefaultColor
+            )
+            if (result is StyleOperationResult.Success) {
+                formState.update { state ->
+                    val updated = state.selectedStyles
+                        .map { selected ->
+                            if (selected.equals(style.name, ignoreCase = true)) {
+                                result.style.name
+                            } else {
+                                selected
+                            }
+                        }
+                        .distinctBy { normalizeIngredientName(it) }
+                    state.copy(
+                        selectedStyles = updated,
+                        category = resolvePrimaryBuiltInCategory(updated, fallback = CocktailCategory.CLASSIC)
+                    )
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun deleteCustomStyle(style: CustomStyle) {
+        viewModelScope.launch {
+            repository.deleteCustomStyle(style.id)
+            formState.update { state ->
+                val updated = state.selectedStyles.filterNot {
+                    it.equals(style.name, ignoreCase = true)
+                }
+                state.copy(
+                    selectedStyles = updated,
+                    category = resolvePrimaryBuiltInCategory(updated, fallback = CocktailCategory.CLASSIC)
+                )
+            }
+        }
     }
 
     fun onGlasswareChange(glassware: GlasswareType) {
@@ -474,9 +661,9 @@ class RecipeEditorViewModel(
             trimmedBaseSpirit.isEmpty() -> null
             matchesInitialBaseSpirit -> null
             matchedBaseSpirit == null ->
-                "Select an existing spirit or create \"$trimmedBaseSpirit\" first"
-            matchedBaseSpirit.category != IngredientCategory.SPIRITS ->
-                "\"${matchedBaseSpirit.name}\" is in ${matchedBaseSpirit.category.displayName}, not Spirits"
+                "Select an existing spirit/liqueur or create \"$trimmedBaseSpirit\" first"
+            !matchedBaseSpirit.category.isBaseSpiritOrLiqueur() ->
+                "\"${matchedBaseSpirit.name}\" is in ${matchedBaseSpirit.category.displayName}, not Spirits or Liqueurs & Aperitifs"
             else -> null
         }
 
@@ -514,21 +701,26 @@ class RecipeEditorViewModel(
             )
         }
 
-        val inferredSpirit = when {
+        val resolvedBaseSpirit = when {
+            trimmedBaseSpirit.isEmpty() -> ""
             matchedBaseSpirit != null -> matchedBaseSpirit.name
-            matchesInitialBaseSpirit && trimmedBaseSpirit.isNotEmpty() -> trimmedBaseSpirit
-            else -> resolvedIngredients
-                .firstOrNull { it.ingredientCategory == IngredientCategory.SPIRITS }
-                ?.ingredientName ?: "Mixed"
+            matchesInitialBaseSpirit -> trimmedBaseSpirit
+            else -> ""
         }
+
+        val resolvedStyles = current.selectedStyles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { normalizeIngredientName(it) }
 
         val finalImageUri = current.imageUri?.trim()?.takeIf { it.isNotEmpty() }
         val draft = CocktailDraft(
             id = cocktailId,
             name = trimmedName,
             description = current.description.trim(),
-            category = current.category,
-            baseSpirit = inferredSpirit,
+            category = resolvePrimaryBuiltInCategory(resolvedStyles, fallback = CocktailCategory.CLASSIC),
+            styles = resolvedStyles,
+            baseSpirit = resolvedBaseSpirit,
             glassware = current.glassware,
             iconColor = current.iconColor,
             imageUri = finalImageUri,

@@ -7,10 +7,9 @@ An offline-first Android app for tracking your home bar inventory, discovering c
 ## How to Install
 
 1. **Join the Google Group:** [Cocktail Manager Alpha Testing](https://groups.google.com/u/3/g/cocktail-manager-alpha-testing)
-2. **Opt-in to Alpha Testing:**
-   - [Join on Android](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
-   - [Join on the Web](https://play.google.com/apps/testing/io.github.logangman.cocktailmanager)
+2. **Opt-in to Alpha Testing:** [Join Alpha Testing](https://play.google.com/apps/testing/io.github.logangman.cocktailmanager)
 3. **Install the App:** Download from the [Google Play Store](https://play.google.com/store/apps/details?id=io.github.logangman.cocktailmanager)
+> If the Google Play page does not load, wait a few minutes for your Alpha testing opt-in to propogate and then try again.
 
 ---
 
